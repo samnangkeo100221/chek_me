@@ -5,7 +5,7 @@ import { ThemeMode, ViewMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import { getThemeIcon } from './SettingsModal';
 import PWAInstallButton from './PWAInstallButton';
-import { Check, PlusCircle, Power, Settings, Store, Palette } from 'lucide-react';
+import { Check, LogOut, PlusCircle, Power, Settings, Store, Palette, ShieldCheck } from 'lucide-react';
 
 interface NavbarProps {
   currentView: ViewMode;
@@ -15,6 +15,10 @@ interface NavbarProps {
   onOpenSettings: () => void;
   onRequestCloseApp?: () => void;
   onOpenNewFoodModal?: () => void;
+  accountName?: string;
+  accountRole?: 'owner' | 'branch';
+  activeShopName?: string;
+  onLogout?: () => void;
 }
 
 export default function Navbar({
@@ -25,6 +29,10 @@ export default function Navbar({
   onOpenSettings,
   onRequestCloseApp,
   onOpenNewFoodModal,
+  accountName,
+  accountRole,
+  activeShopName,
+  onLogout,
 }: NavbarProps) {
   const [isGearOpen, setIsGearOpen] = useState(false);
   const gearRef = useRef<HTMLDivElement>(null);
@@ -54,10 +62,13 @@ export default function Navbar({
               អាហារដ្ឋាន ចឹកមី
             </span>
             <span
-              className="text-[10px] -mt-0.5 block font-medium"
+              className="text-[10px] -mt-0.5 flex items-center gap-1 font-semibold"
               style={{ color: 'var(--t-text-muted)' }}
             >
-              CHAK MEY RESTAURANT · POS
+              {accountRole === 'owner' && <ShieldCheck className="w-3 h-3" style={{ color: 'var(--t-accent)' }} />}
+              <span className="truncate max-w-[160px] sm:max-w-[240px]">
+                {activeShopName || accountName || 'CHAK MEY RESTAURANT · POS'}
+              </span>
             </span>
           </div>
         </div>
@@ -263,6 +274,24 @@ export default function Navbar({
                     <Settings className="w-3.5 h-3.5" />
                     <span>បើកផ្ទាំងការកំណត់លម្អិត</span>
                   </button>
+                  {onLogout && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGearOpen(false);
+                        onLogout();
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all hover:brightness-105"
+                      style={{
+                        backgroundColor: 'var(--t-surface-nested)',
+                        borderColor: 'var(--t-border-strong)',
+                        color: 'var(--t-text-primary)',
+                      }}
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>ចាកចេញពីគណនី ({accountName || 'Account'})</span>
+                    </button>
+                  )}
                   {onRequestCloseApp && (
                     <button
                       type="button"

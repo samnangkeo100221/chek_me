@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { FoodItem, OrderItem, SaleReceipt } from './types';
+import type { BranchId } from './auth-types';
 
 let cachedClient: SupabaseClient | null = null;
 let cachedConfigKey = '';
@@ -39,9 +40,10 @@ export function getSupabaseServerClient(): SupabaseClient | null {
 }
 
 // =====================================================================
-// Row <-> Domain Mappers
+// Row <-> Domain Mappers (branch_id scoped)
 // =====================================================================
 export interface DbFoodRow {
+  branch_id?: string;
   id: string;
   name: string;
   category: string;
@@ -54,6 +56,7 @@ export interface DbFoodRow {
 }
 
 export interface DbReceiptRow {
+  branch_id?: string;
   id: string;
   invoice_no: string;
   timestamp: number | string;
@@ -82,8 +85,9 @@ export function mapDbFoodToDomain(row: DbFoodRow): FoodItem {
   };
 }
 
-export function mapDomainFoodToDb(item: FoodItem) {
+export function mapDomainFoodToDb(item: FoodItem, branchId: BranchId) {
   return {
+    branch_id: branchId,
     id: item.id,
     name: item.name,
     category: item.category,
@@ -117,8 +121,9 @@ export function mapDbReceiptToDomain(row: DbReceiptRow): SaleReceipt {
   };
 }
 
-export function mapDomainReceiptToDb(receipt: SaleReceipt) {
+export function mapDomainReceiptToDb(receipt: SaleReceipt, branchId: BranchId) {
   return {
+    branch_id: branchId,
     id: receipt.id,
     invoice_no: receipt.invoiceNo,
     timestamp: receipt.timestamp,

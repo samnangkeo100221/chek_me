@@ -1,17 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '@/lib/supabase-server';
+import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import { sanitizeOrderItems, sanitizeTableName } from '@/lib/pos-validation';
 import type { OrderItem } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
+  const auth = await requireRequestAuth(req);
+  if (!auth) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const supabase = getSupabaseServerClient();
   if (!supabase) {
     return NextResponse.json({ configured: false, error: 'Supabase not configured.' }, { status: 503 });
   }
   try {
     const body = await req.json();
+    const branchId = resolveAuthorizedBranch(auth, body?.branchId);
+    if (!branchId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const sourceTable = sanitizeTableName(body?.sourceTable);
     const targetTable = sanitizeTableName(body?.targetTable);
     if (!sourceTable || !targetTable || sourceTable === targetTable) {
@@ -19,8 +28,18 @@ export async function POST(req: NextRequest) {
     }
 
     const [srcRes, tgtRes] = await Promise.all([
-      supabase.from('pos_table_orders').select('items').eq('table_name', sourceTable).maybeSingle(),
-      supabase.from('pos_table_orders').select('items').eq('table_name', targetTable).maybeSingle(),
+      supabase
+        .from('pos_table_orders')
+        .select('items')
+        .eq('branch_id', branchId)
+        .eq('table_name', sourceTable)
+        .maybeSingle(),
+      supabase
+        .from('pos_table_orders')
+        .select('items')
+        .eq('branch_id', branchId)
+        .eq('table_name', targetTable)
+        .maybeSingle(),
     ]);
 
     if (srcRes.error || tgtRes.error) {
@@ -49,12 +68,12 @@ export async function POST(req: NextRequest) {
     const nowIso = new Date().toISOString();
     const [clearRes, saveRes] = await Promise.all([
       supabase.from('pos_table_orders').upsert(
-        { table_name: sourceTable, items: [], updated_at: nowIso },
-        { onConflict: 'table_name' }
+        { branch_id: branchId, table_name: sourceTable, items: [], updated_at: nowIso },
+        { onConflict: 'branch_id,table_name' }
       ),
       supabase.from('pos_table_orders').upsert(
-        { table_name: targetTable, items: merged, updated_at: nowIso },
-        { onConflict: 'table_name' }
+        { branch_id: branchId, table_name: targetTable, items: merged, updated_at: nowIso },
+        { onConflict: 'branch_id,table_name' }
       ),
     ]);
 
@@ -63,7 +82,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Failed to transfer table order.' }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, sourceTable, targetTable, items: merged });
+    return NextResponse.json({ ok: true, sourceTable, targetTable, items: merged, branchId });
   } catch {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
   }

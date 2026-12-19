@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import {
   getSupabaseServerClient,
   mapDbFoodToDomain,
@@ -6,15 +6,16 @@ import {
   type DbFoodRow,
   type DbReceiptRow,
 } from '@/lib/supabase-server';
+import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import type { OrderItem } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-function isMissingTableError(err: { code?: string; message?: string } | null): boolean {
+function isMissingTableOrColumnError(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
-  if (err.code === '42P01' || err.code === 'PGRST205') return true;
+  if (err.code === '42P01' || err.code === 'PGRST205' || err.code === '42703') return true;
   const msg = (err.message || '').toLowerCase();
-  return msg.includes('does not exist') || msg.includes('could not find the table');
+  return msg.includes('does not exist') || msg.includes('could not find');
 }
 
 function isAuthError(err: { code?: string; message?: string } | null): boolean {
@@ -29,12 +30,28 @@ function isAuthError(err: { code?: string; message?: string } | null): boolean {
   );
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireRequestAuth(req);
+  if (!auth) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const { searchParams } = new URL(req.url);
+  const branchId = resolveAuthorizedBranch(auth, searchParams.get('branch'));
+  if (!branchId) {
+    return NextResponse.json({ error: 'Branch not resolved.' }, { status: 403 });
+  }
+
   const supabase = getSupabaseServerClient();
   if (!supabase) {
     return NextResponse.json(
-      { configured: false, status: 'local', message: 'Supabase credentials are not configured.' },
-      { status: 200 }
+      {
+        configured: false,
+        status: 'local',
+        branchId,
+        message: 'Supabase credentials are not configured.',
+      },
+      { status: 200, headers: { 'Cache-Control': 'no-store' } }
     );
   }
 
@@ -43,6 +60,7 @@ export async function GET() {
       supabase
         .from('pos_tables')
         .select('name, sort_order')
+        .eq('branch_id', branchId)
         .order('sort_order', { ascending: true })
         .order('created_at', { ascending: true }),
       supabase
@@ -50,13 +68,15 @@ export async function GET() {
         .select(
           'id, name, category, initial_letter, image, cost_price, selling_price, available, created_at'
         )
+        .eq('branch_id', branchId)
         .order('created_at', { ascending: false }),
-      supabase.from('pos_table_orders').select('table_name, items'),
+      supabase.from('pos_table_orders').select('table_name, items').eq('branch_id', branchId),
       supabase
         .from('pos_receipts')
         .select(
           'id, invoice_no, timestamp, table_no, items, total_amount, total_cost, total_profit, cash_received, change_amount, payment_method, notes'
         )
+        .eq('branch_id', branchId)
         .order('timestamp', { ascending: false })
         .limit(500),
     ]);
@@ -66,7 +86,7 @@ export async function GET() {
     ) as Array<{ code?: string; message?: string }>;
 
     if (errors.length > 0) {
-      const missingTable = errors.some(isMissingTableError);
+      const missingTable = errors.some(isMissingTableOrColumnError);
       const authFailed = errors.some(isAuthError);
 
       if (missingTable) {
@@ -74,8 +94,9 @@ export async function GET() {
           {
             configured: true,
             status: 'schema_missing',
+            branchId,
             code: errors[0].code || 'SCHEMA_MISSING',
-            error: 'Supabase tables are not created yet. Run supabase/schema.sql in SQL Editor.',
+            error: 'Supabase tables need migration. Run updated supabase/schema.sql in SQL Editor.',
           },
           { status: 200, headers: { 'Cache-Control': 'no-store' } }
         );
@@ -86,6 +107,7 @@ export async function GET() {
           {
             configured: true,
             status: 'auth_error',
+            branchId,
             code: errors[0].code || 'AUTH_ERROR',
             error: 'Invalid Supabase API key or insufficient permissions.',
           },
@@ -97,6 +119,7 @@ export async function GET() {
         {
           configured: true,
           status: 'db_error',
+          branchId,
           code: errors[0].code || 'DB_ERROR',
           error: 'Failed to load data from Supabase.',
         },
@@ -121,6 +144,7 @@ export async function GET() {
       {
         configured: true,
         status: 'connected',
+        branchId,
         tablesList,
         foodItems,
         ordersByTable,
@@ -137,6 +161,7 @@ export async function GET() {
       {
         configured: true,
         status: 'db_error',
+        branchId,
         code: 'CONNECTION_ERROR',
         error: 'Unable to reach Supabase server.',
       },

@@ -1,0 +1,171 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { getSupabaseServerClient } from '@/lib/supabase-server';
+import { requireRequestAuth } from '@/lib/auth-server';
+import type { BranchId, BranchSummary } from '@/lib/auth-types';
+import type { OrderItem } from '@/lib/types';
+
+export const dynamic = 'force-dynamic';
+
+function isMissingColumnOrTable(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42P01' || err.code === 'PGRST205' || err.code === '42703') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('does not exist') || msg.includes('could not find');
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await requireRequestAuth(req);
+  if (!auth) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  if (auth.account.role !== 'owner') {
+    return NextResponse.json({ error: 'Owner access required.' }, { status: 403 });
+  }
+
+  const supabase = getSupabaseServerClient();
+  const branchIds: BranchId[] = ['shop2', 'shop3'];
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayMs = startOfToday.getTime();
+
+  const buildEmptySummary = (branchId: BranchId): BranchSummary => {
+    const acc = auth.allAccounts.find((a) => a.id === branchId);
+    return {
+      branchId,
+      displayName: acc?.display_name || (branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'),
+      username: acc?.username || branchId,
+      tablesCount: 0,
+      occupiedTables: 0,
+      foodsCount: 0,
+      totalUnpaid: 0,
+      receiptsCount: 0,
+      todayReceiptsCount: 0,
+      todayRevenue: 0,
+      todayProfit: 0,
+      totalRevenue: 0,
+      totalProfit: 0,
+      recentReceipts: [],
+    };
+  };
+
+  if (!supabase) {
+    return NextResponse.json(
+      {
+        configured: false,
+        status: 'local',
+        branches: branchIds.map(buildEmptySummary),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+
+  try {
+    const [tablesRes, foodsRes, ordersRes, receiptsRes] = await Promise.all([
+      supabase.from('pos_tables').select('branch_id, name'),
+      supabase.from('pos_foods').select('branch_id, id'),
+      supabase.from('pos_table_orders').select('branch_id, table_name, items'),
+      supabase
+        .from('pos_receipts')
+        .select('branch_id, id, invoice_no, timestamp, table_no, total_amount, total_profit, payment_method')
+        .order('timestamp', { ascending: false })
+        .limit(1000),
+    ]);
+
+    const firstErr = tablesRes.error || foodsRes.error || ordersRes.error || receiptsRes.error;
+    if (firstErr) {
+      return NextResponse.json(
+        {
+          configured: true,
+          status: isMissingColumnOrTable(firstErr) ? 'schema_missing' : 'db_error',
+          branches: branchIds.map(buildEmptySummary),
+        },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    const summaries = branchIds.map((branchId): BranchSummary => {
+      const base = buildEmptySummary(branchId);
+      const bTables = (tablesRes.data || []).filter((r) => r.branch_id === branchId);
+      const bFoods = (foodsRes.data || []).filter((r) => r.branch_id === branchId);
+      const bOrders = (ordersRes.data || []).filter((r) => r.branch_id === branchId);
+      const bReceipts = (receiptsRes.data || []).filter((r) => r.branch_id === branchId);
+
+      let occupiedTables = 0;
+      let totalUnpaid = 0;
+      bOrders.forEach((row) => {
+        const items = Array.isArray(row.items) ? (row.items as OrderItem[]) : [];
+        if (items.length > 0) {
+          occupiedTables += 1;
+          totalUnpaid += items.reduce(
+            (sum, it) => sum + (Number(it.sellingPrice) || 0) * (Number(it.quantity) || 0),
+            0
+          );
+        }
+      });
+
+      let totalRevenue = 0;
+      let totalProfit = 0;
+      let todayRevenue = 0;
+      let todayProfit = 0;
+      let todayReceiptsCount = 0;
+
+      bReceipts.forEach((r) => {
+        const amt = Number(r.total_amount) || 0;
+        const prof = Number(r.total_profit) || 0;
+        const ts = Number(r.timestamp) || 0;
+        totalRevenue += amt;
+        totalProfit += prof;
+        if (ts >= todayMs) {
+          todayRevenue += amt;
+          todayProfit += prof;
+          todayReceiptsCount += 1;
+        }
+      });
+
+      return {
+        ...base,
+        tablesCount: bTables.length,
+        occupiedTables,
+        foodsCount: bFoods.length,
+        totalUnpaid,
+        receiptsCount: bReceipts.length,
+        todayReceiptsCount,
+        todayRevenue,
+        todayProfit,
+        totalRevenue,
+        totalProfit,
+        recentReceipts: bReceipts.slice(0, 12).map((r) => ({
+          id: String(r.id),
+          invoiceNo: String(r.invoice_no),
+          timestamp: Number(r.timestamp) || 0,
+          tableNo: String(r.table_no),
+          totalAmount: Number(r.total_amount) || 0,
+          totalProfit: Number(r.total_profit) || 0,
+          paymentMethod:
+            r.payment_method === 'khqr' || r.payment_method === 'card'
+              ? r.payment_method
+              : 'cash',
+        })),
+      };
+    });
+
+    return NextResponse.json(
+      {
+        configured: true,
+        status: 'connected',
+        branches: summaries,
+        syncedAt: Date.now(),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  } catch {
+    return NextResponse.json(
+      {
+        configured: true,
+        status: 'db_error',
+        branches: branchIds.map(buildEmptySummary),
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+}

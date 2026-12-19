@@ -1,8 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useSyncExternalStore, useMemo } from 'react';
+import React, { useState, useEffect, useSyncExternalStore, useMemo, useCallback, useRef } from 'react';
 import { FoodItem, OrderItem, SaleReceipt, ThemeMode, ViewMode } from '@/lib/types';
 import { THEME_STORAGE_KEY, applyThemeToDocument, getSavedThemeMode } from '@/lib/theme';
+import type {
+  AuthSession,
+  BranchId,
+  BranchSummary,
+  OwnerBranchView,
+  PublicAccount,
+} from '@/lib/auth-types';
 import Navbar from '@/components/Navbar';
 import BottomNav from '@/components/BottomNav';
 import POSView from '@/components/POSView';
@@ -11,6 +18,8 @@ import ReportsView from '@/components/ReportsView';
 import ReceiptModal from '@/components/ReceiptModal';
 import SettingsModal from '@/components/SettingsModal';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import LoginScreen from '@/components/LoginScreen';
+import OwnerOverview from '@/components/OwnerOverview';
 import {
   cloudAddTable,
   cloudDeleteFood,
@@ -20,7 +29,10 @@ import {
   cloudSaveReceipt,
   cloudSaveTableOrder,
   cloudTransferOrder,
+  fetchAuthStatus,
   fetchCloudState,
+  fetchOwnerOverview,
+  setClientAuthToken,
   type CloudSyncStatus,
 } from '@/lib/pos-api';
 import {
@@ -29,7 +41,7 @@ import {
   sanitizeReceipt,
   sanitizeTableName,
 } from '@/lib/pos-validation';
-import { CheckCircle2, Power } from 'lucide-react';
+import { CheckCircle2, LayoutDashboard, Loader2, Power, Store } from 'lucide-react';
 
 interface BackupPayload {
   tablesList: string[];
@@ -45,23 +57,107 @@ type PendingAppAction =
   | { type: 'pull-mirror' }
   | { type: 'restore-backup'; backup: BackupPayload };
 
-const FOOD_STORAGE_KEY = 'chak_mey_pos_foods_v3';
-const RECEIPT_STORAGE_KEY = 'chak_mey_pos_receipts_v3';
-const TABLE_ORDERS_STORAGE_KEY = 'chak_mey_pos_table_orders_v3';
-const TABLES_LIST_STORAGE_KEY = 'chak_mey_pos_tables_v3';
+function branchStorageKeys(branchId: BranchId) {
+  return {
+    tables: `chak_mey_pos_${branchId}_tables_v4`,
+    foods: `chak_mey_pos_${branchId}_foods_v4`,
+    orders: `chak_mey_pos_${branchId}_orders_v4`,
+    receipts: `chak_mey_pos_${branchId}_receipts_v4`,
+  };
+}
+
+function loadBranchLocalData(branchId: BranchId): {
+  tablesList: string[];
+  foodItems: FoodItem[];
+  ordersByTable: Record<string, OrderItem[]>;
+  salesReceipts: SaleReceipt[];
+} {
+  if (typeof window === 'undefined') {
+    return { tablesList: [], foodItems: [], ordersByTable: {}, salesReceipts: [] };
+  }
+  const keys = branchStorageKeys(branchId);
+  let tablesList: string[] = [];
+  let foodItems: FoodItem[] = [];
+  let ordersByTable: Record<string, OrderItem[]> = {};
+  let salesReceipts: SaleReceipt[] = [];
+
+  try {
+    const raw = localStorage.getItem(keys.tables);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        tablesList = parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+      }
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.foods);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) foodItems = parsed;
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.orders);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        ordersByTable = parsed;
+      }
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem(keys.receipts);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) salesReceipts = parsed;
+    }
+  } catch {}
+
+  return { tablesList, foodItems, ordersByTable, salesReceipts };
+}
 
 const emptySubscribe = () => () => {};
 
 export default function HomePage() {
   const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
+    typeof window !== 'undefined' ? getSavedThemeMode() : 'dark'
+  );
+
+  // Auth state (Bearer token kept strictly in JS memory inside pos-api.ts)
+  const [authChecking, setAuthChecking] = useState(true);
+  const [setupRequired, setSetupRequired] = useState(false);
+  const [authPersistence, setAuthPersistence] = useState<'supabase' | 'memory'>('memory');
+  const [authSchemaMissing, setAuthSchemaMissing] = useState(false);
+  const [currentAccount, setCurrentAccount] = useState<PublicAccount | null>(null);
+  const [allAccounts, setAllAccounts] = useState<PublicAccount[]>([]);
+
+  // Owner multi-branch view switcher ('overview' | 'shop2' | 'shop3')
+  const [ownerView, setOwnerView] = useState<OwnerBranchView>('overview');
+  const [overviewBranches, setOverviewBranches] = useState<BranchSummary[]>([]);
+  const [isOverviewLoading, setIsOverviewLoading] = useState(false);
+
+  // Currently active shop branch for POS / Food / Reports (null only when owner is on overview)
+  const activeBranch: BranchId | null = useMemo(() => {
+    if (!currentAccount) return null;
+    if (currentAccount.role === 'branch') return currentAccount.branchId || 'shop2';
+    return ownerView === 'overview' ? null : ownerView;
+  }, [currentAccount, ownerView]);
+
+  const activeBranchLabel = useMemo(() => {
+    if (!activeBranch) return '';
+    const acc = allAccounts.find((a) => a.id === activeBranch);
+    return acc?.displayName || (activeBranch === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣');
+  }, [activeBranch, allAccounts]);
+
+  const shop2Account = allAccounts.find((a) => a.id === 'shop2');
+  const shop3Account = allAccounts.find((a) => a.id === 'shop3');
+
+  // Navigation & UI state
   const [currentView, setCurrentView] = useState<ViewMode>('pos');
-
-  // 4-Theme State persisted in localStorage
-  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedThemeMode());
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-
-  // Supabase Cloud Sync state
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('checking');
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -69,95 +165,83 @@ export default function HomePage() {
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
   const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
   const [closedMessage, setClosedMessage] = useState<string | null>(null);
-  const cloudConfiguredRef = React.useRef(false);
-  const lastMutationAtRef = React.useRef(0);
+  const cloudConfiguredRef = useRef(false);
+  const lastMutationAtRef = useRef(0);
 
-  // Sync theme root classes on <html> whenever themeMode changes
+  // Branch-isolated POS state
+  const [tablesList, setTablesList] = useState<string[]>([]);
+  const [activeTable, setActiveTable] = useState<string>('');
+  const [foodItems, setFoodItems] = useState<FoodItem[]>([]);
+  const [ordersByTable, setOrdersByTable] = useState<Record<string, OrderItem[]>>({});
+  const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>([]);
+
+  // Receipt preview modal
+  const [completedReceipt, setCompletedReceipt] = useState<SaleReceipt | null>(null);
+  const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+
+  // Sync theme root classes on <html>
   useEffect(() => {
     applyThemeToDocument(themeMode);
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
-    } catch (e) {
-      console.warn('Failed to save theme mode:', e);
-    }
+    } catch {}
   }, [themeMode]);
 
-  // Persistent tables list (starts empty — shows only user-added data)
-  const [tablesList, setTablesList] = useState<string[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(TABLES_LIST_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) {
-            return parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
-          }
+  // Initial auth setup check
+  useEffect(() => {
+    if (!isClient) return;
+    let cancelled = false;
+    fetchAuthStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setSetupRequired(status.setupRequired);
+        setAuthPersistence(status.persistence);
+        setAuthSchemaMissing(Boolean(status.schemaMissing));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSetupRequired(true);
+          setAuthPersistence('memory');
         }
-      } catch (e) {
-        console.warn('Failed to load tables list:', e);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isClient]);
+
+  // Hydrate isolated localStorage directly on login or branch switch (zero extra effect render)
+  const hydrateBranchLocal = useCallback((branchId: BranchId) => {
+    const local = loadBranchLocalData(branchId);
+    setTablesList(local.tablesList);
+    setActiveTable(local.tablesList[0] || '');
+    setFoodItems(local.foodItems);
+    setOrdersByTable(local.ordersByTable);
+    setSalesReceipts(local.salesReceipts);
+    setCompletedReceipt(null);
+    setIsReceiptModalOpen(false);
+    setSyncFeedback(null);
+    setBackupFeedback(null);
+  }, []);
+
+  const handleSelectOwnerView = useCallback(
+    (nextView: OwnerBranchView) => {
+      setOwnerView(nextView);
+      if (nextView !== 'overview') {
+        hydrateBranchLocal(nextView);
       }
-    }
-    return [];
-  });
+    },
+    [hydrateBranchLocal]
+  );
 
-  // Active selected table for ordering
-  const [activeTable, setActiveTable] = useState<string>('');
-
-  const [foodItems, setFoodItems] = useState<FoodItem[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(FOOD_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) return parsed;
-        }
-      } catch (e) {
-        console.warn('Failed to load foods:', e);
-      }
-    }
-    return [];
-  });
-
-  // Table-by-table active orders
-  const [ordersByTable, setOrdersByTable] = useState<Record<string, OrderItem[]>>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(TABLE_ORDERS_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            return parsed;
-          }
-        }
-      } catch (e) {
-        console.warn('Failed to load table orders:', e);
-      }
-    }
-    return {};
-  });
-
-  const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const stored = localStorage.getItem(RECEIPT_STORAGE_KEY);
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed)) return parsed;
-        }
-      } catch (e) {
-        console.warn('Failed to load receipts:', e);
-      }
-    }
-    return [];
-  });
-
-  // Newly completed sale for receipt preview
-  const [completedReceipt, setCompletedReceipt] = useState<SaleReceipt | null>(null);
-  const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-
-  // Apply cloud snapshot safely to state + localStorage mirror
-  const applyCloudSnapshot = React.useCallback(
-    (snapshot: Awaited<ReturnType<typeof fetchCloudState>>, ignoreStaleCheck = false) => {
+  const applyCloudSnapshot = useCallback(
+    (
+      branchId: BranchId,
+      snapshot: Awaited<ReturnType<typeof fetchCloudState>>,
+      ignoreStaleCheck = false
+    ) => {
       if (!snapshot.configured) {
         cloudConfiguredRef.current = false;
         setCloudStatus('local');
@@ -173,15 +257,15 @@ export default function HomePage() {
       cloudConfiguredRef.current = true;
       setCloudStatus('connected');
 
-      // Avoid overwriting brand-new optimistic edits while their POST/PUT is in flight
       if (!ignoreStaleCheck && Date.now() - lastMutationAtRef.current < 2500) {
         return;
       }
 
+      const keys = branchStorageKeys(branchId);
       if (Array.isArray(snapshot.tablesList)) {
         setTablesList(snapshot.tablesList);
         try {
-          localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(snapshot.tablesList));
+          localStorage.setItem(keys.tables, JSON.stringify(snapshot.tablesList));
         } catch {}
         setActiveTable((prev) =>
           snapshot.tablesList!.includes(prev) ? prev : snapshot.tablesList![0] || ''
@@ -190,19 +274,19 @@ export default function HomePage() {
       if (Array.isArray(snapshot.foodItems)) {
         setFoodItems(snapshot.foodItems);
         try {
-          localStorage.setItem(FOOD_STORAGE_KEY, JSON.stringify(snapshot.foodItems));
+          localStorage.setItem(keys.foods, JSON.stringify(snapshot.foodItems));
         } catch {}
       }
       if (snapshot.ordersByTable && typeof snapshot.ordersByTable === 'object') {
         setOrdersByTable(snapshot.ordersByTable);
         try {
-          localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(snapshot.ordersByTable));
+          localStorage.setItem(keys.orders, JSON.stringify(snapshot.ordersByTable));
         } catch {}
       }
       if (Array.isArray(snapshot.salesReceipts)) {
         setSalesReceipts(snapshot.salesReceipts);
         try {
-          localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(snapshot.salesReceipts));
+          localStorage.setItem(keys.receipts, JSON.stringify(snapshot.salesReceipts));
         } catch {}
       }
       setLastSyncedAt(snapshot.syncedAt || Date.now());
@@ -210,10 +294,57 @@ export default function HomePage() {
     []
   );
 
-  // Initial Supabase load + lightweight visibility-aware polling (6s) for multi-device sync
+  // Sync Owner Overview across both shops
+  const refreshOwnerOverview = useCallback(async () => {
+    if (!currentAccount || currentAccount.role !== 'owner') return;
+    setIsOverviewLoading(true);
+    try {
+      const res = await fetchOwnerOverview();
+      setOverviewBranches(res.branches);
+      setCloudStatus(res.status);
+      cloudConfiguredRef.current = res.configured && res.status === 'connected';
+      if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+    } catch {
+      setCloudStatus('db_error');
+    } finally {
+      setIsOverviewLoading(false);
+    }
+  }, [currentAccount]);
+
   useEffect(() => {
-    if (!isClient) return;
+    if (!isClient || !currentAccount || currentAccount.role !== 'owner' || ownerView !== 'overview') {
+      return;
+    }
     let cancelled = false;
+    const loadOverview = async () => {
+      try {
+        const res = await fetchOwnerOverview();
+        if (cancelled) return;
+        setOverviewBranches(res.branches);
+        setCloudStatus(res.status);
+        cloudConfiguredRef.current = res.configured && res.status === 'connected';
+        if (res.syncedAt) setLastSyncedAt(res.syncedAt);
+      } catch {
+        if (!cancelled) setCloudStatus('db_error');
+      }
+    };
+    void loadOverview();
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadOverview();
+      }
+    }, 8000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [isClient, currentAccount, ownerView]);
+
+  // Branch cloud polling (6s) for active shop
+  useEffect(() => {
+    if (!isClient || !currentAccount || !activeBranch) return;
+    let cancelled = false;
+    const branchId = activeBranch;
 
     const pull = async (force = false) => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -221,8 +352,8 @@ export default function HomePage() {
         return;
       }
       try {
-        const snapshot = await fetchCloudState();
-        if (!cancelled) applyCloudSnapshot(snapshot, force);
+        const snapshot = await fetchCloudState(branchId);
+        if (!cancelled) applyCloudSnapshot(branchId, snapshot, force);
       } catch {
         if (!cancelled && cloudConfiguredRef.current === false) {
           setCloudStatus('local');
@@ -239,13 +370,9 @@ export default function HomePage() {
     }, 6000);
 
     const handleFocus = () => {
-      if (cloudConfiguredRef.current) {
-        void pull(false);
-      }
+      if (cloudConfiguredRef.current) void pull(false);
     };
-    const handleOnline = () => {
-      void pull(true);
-    };
+    const handleOnline = () => void pull(true);
 
     window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
@@ -256,32 +383,68 @@ export default function HomePage() {
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [isClient, applyCloudSnapshot]);
+  }, [isClient, currentAccount, activeBranch, applyCloudSnapshot]);
+
+  const handleAuthenticated = (session: AuthSession) => {
+    setClientAuthToken(session.token);
+    setCurrentAccount(session.account);
+    setAllAccounts(session.accounts);
+    setAuthPersistence(session.persistence);
+    setSetupRequired(false);
+    setCurrentView('pos');
+    const initialView: OwnerBranchView =
+      session.account.role === 'owner' ? 'overview' : session.account.branchId || 'shop2';
+    setOwnerView(initialView);
+    if (initialView !== 'overview') {
+      hydrateBranchLocal(initialView);
+    }
+  };
+
+  const handleLogout = () => {
+    setClientAuthToken(null);
+    setCurrentAccount(null);
+    setAllAccounts([]);
+    setOverviewBranches([]);
+    setTablesList([]);
+    setActiveTable('');
+    setFoodItems([]);
+    setOrdersByTable({});
+    setSalesReceipts([]);
+    setCompletedReceipt(null);
+    setIsReceiptModalOpen(false);
+    setIsSettingsOpen(false);
+    setSyncFeedback(null);
+    setBackupFeedback(null);
+    setPendingAppAction(null);
+    setClosedMessage(null);
+  };
 
   const executePullMirror = async () => {
+    if (!activeBranch) {
+      await refreshOwnerOverview();
+      return;
+    }
     setIsSyncing(true);
     setSyncFeedback(null);
     try {
-      const snapshot = await fetchCloudState();
-      applyCloudSnapshot(snapshot, true);
+      const snapshot = await fetchCloudState(activeBranch);
+      applyCloudSnapshot(activeBranch, snapshot, true);
       if (snapshot.configured && (!snapshot.status || snapshot.status === 'connected')) {
-        // Ensure activeTable stays valid after mirroring deleted tables
         if (
           Array.isArray(snapshot.tablesList) &&
-          snapshot.tablesList.length > 0 &&
           !snapshot.tablesList.includes(activeTable)
         ) {
-          setActiveTable(snapshot.tablesList[0]);
+          setActiveTable(snapshot.tablesList[0] || '');
         }
         setSyncFeedback(
-          'បានទាញយក និងធ្វើសមកាលកម្ម Supabase → Local រួចរាល់ (គ្មានទិន្នន័យស្ទួន)!'
+          `បានទាញយក និងធ្វើសមកាលកម្ម Supabase → ${activeBranchLabel} រួចរាល់ (គ្មានស្ទួន)!`
         );
       } else {
         setSyncFeedback(
           !snapshot.configured
             ? 'មិនទាន់ភ្ជាប់ Supabase Credentials នៅលើ Server ទេ'
             : snapshot.status === 'schema_missing'
-            ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ទៅ Run ក្នុង SQL Editor ដើម្បីបង្កើតតារាង។'
+            ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ថ្មីទៅ Run ក្នុង SQL Editor។'
             : snapshot.status === 'auth_error'
             ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
             : 'មានបញ្ហាក្នុងការទាក់ទង Supabase។ សូមសាកល្បងម្ដងទៀត។'
@@ -295,10 +458,14 @@ export default function HomePage() {
   };
 
   const executePushMirror = async (): Promise<{ ok: boolean; summary: string }> => {
+    if (!activeBranch) {
+      return { ok: true, summary: 'ទិន្នន័យត្រូវបានរក្សាទុករួចរាល់។' };
+    }
     setIsSyncing(true);
     setSyncFeedback(null);
     try {
       const res = await cloudPushSnapshot(
+        activeBranch,
         {
           tablesList,
           foodItems,
@@ -316,8 +483,8 @@ export default function HomePage() {
           (res.deleted?.receipts || 0);
         const summary =
           totalDeleted > 0
-            ? `បានរក្សាទុក Local → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបទិន្នន័យចាស់ ${totalDeleted} ជួរ)!`
-            : 'បានរក្សាទុក Local → Supabase រួចរាល់ (គ្មានទិន្នន័យស្ទួន)!';
+            ? `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបចាស់ ${totalDeleted} ជួរ)!`
+            : `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន)!`;
         setSyncFeedback(summary);
         return { ok: true, summary };
       }
@@ -334,6 +501,10 @@ export default function HomePage() {
   };
 
   const handleExportBackup = () => {
+    if (!activeBranch) {
+      setBackupFeedback('សូមចូលទៅហាងទី២ ឬហាងទី៣ ជាមុនសិន ដើម្បីទាញយក Backup របស់ហាងនោះ។');
+      return;
+    }
     try {
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, '0');
@@ -342,7 +513,9 @@ export default function HomePage() {
       )}${pad(now.getMinutes())}`;
       const payload = {
         app: 'chak-mey-pos',
-        version: 1,
+        version: 2,
+        branchId: activeBranch,
+        branchName: activeBranchLabel,
         exportedAt: now.toISOString(),
         tablesList,
         foodItems,
@@ -355,7 +528,7 @@ export default function HomePage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `chak-mey-pos-backup-${stamp}.json`;
+      a.download = `chak-mey-pos-${activeBranch}-backup-${stamp}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -367,6 +540,10 @@ export default function HomePage() {
   };
 
   const handleImportBackupFile = async (file: File) => {
+    if (!activeBranch) {
+      setBackupFeedback('សូមចូលទៅហាងទី២ ឬហាងទី៣ ជាមុនសិន ដើម្បីស្ដារ Backup។');
+      return;
+    }
     setBackupFeedback(null);
     try {
       const text = await file.text();
@@ -375,7 +552,6 @@ export default function HomePage() {
         setBackupFeedback('ឯកសារ Backup មិនត្រឹមត្រូវទេ។');
         return;
       }
-
       if (!Array.isArray(raw.tablesList)) {
         setBackupFeedback('ឯកសារ Backup មិនមានបញ្ជីតុត្រឹមត្រូវទេ។');
         return;
@@ -387,7 +563,6 @@ export default function HomePage() {
             .filter((t): t is string => t !== null)
         )
       );
-
       const foodsRaw = (Array.isArray(raw.foodItems) ? raw.foodItems : [])
         .map((f) => sanitizeFoodItem(f))
         .filter((f): f is FoodItem => f !== null);
@@ -424,13 +599,15 @@ export default function HomePage() {
   };
 
   const handleRestoreBackup = async (backup: BackupPayload, nowTs: number) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
     saveTablesList(backup.tablesList);
     handleUpdateFoodItems(backup.foodItems);
     setOrdersByTable(backup.ordersByTable);
     setSalesReceipts(backup.salesReceipts);
     try {
-      localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(backup.ordersByTable));
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(backup.salesReceipts));
+      localStorage.setItem(keys.orders, JSON.stringify(backup.ordersByTable));
+      localStorage.setItem(keys.receipts, JSON.stringify(backup.salesReceipts));
     } catch {}
     if (!backup.tablesList.includes(activeTable)) {
       setActiveTable(backup.tablesList[0] || '');
@@ -441,6 +618,7 @@ export default function HomePage() {
       setIsSyncing(true);
       try {
         const res = await cloudPushSnapshot(
+          activeBranch,
           {
             tablesList: backup.tablesList,
             foodItems: backup.foodItems,
@@ -451,7 +629,7 @@ export default function HomePage() {
         );
         if (res.ok) {
           setLastSyncedAt(res.syncedAt || nowTs);
-          setBackupFeedback('បានស្ដារ Backup និងធ្វើសមកាលកម្មទៅ Supabase រួចរាល់!');
+          setBackupFeedback(`បានស្ដារ Backup និងធ្វើសមកាលកម្មទៅ Supabase (${activeBranchLabel}) រួចរាល់!`);
         } else {
           setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់ (បញ្ជូនទៅ Supabase មិនជោគជ័យ)។');
         }
@@ -474,40 +652,37 @@ export default function HomePage() {
       await executePushMirror();
       return;
     }
-
     if (action.type === 'pull-mirror') {
       await executePullMirror();
       return;
     }
-
     if (action.type === 'restore-backup') {
       await handleRestoreBackup(action.backup, nowTs);
       return;
     }
-
     if (action.type === 'close-app') {
-      // Save latest localStorage mirror first
-      try {
-        localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(tablesList));
-        localStorage.setItem(FOOD_STORAGE_KEY, JSON.stringify(foodItems));
-        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(ordersByTable));
-        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(salesReceipts));
-      } catch {}
-
       let msg = 'ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។ អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។';
-      if (cloudConfiguredRef.current) {
-        const result = await executePushMirror();
-        msg = result.ok
-          ? 'ទិន្នន័យទាំងអស់ត្រូវបានរក្សាទុកទៅ Supabase (គ្មានស្ទួន, លុប/អាប់ដេតតាម ID) រួចរាល់! អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។'
-          : 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ ប៉ុន្តែទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។';
+      if (activeBranch) {
+        const keys = branchStorageKeys(activeBranch);
+        try {
+          localStorage.setItem(keys.tables, JSON.stringify(tablesList));
+          localStorage.setItem(keys.foods, JSON.stringify(foodItems));
+          localStorage.setItem(keys.orders, JSON.stringify(ordersByTable));
+          localStorage.setItem(keys.receipts, JSON.stringify(salesReceipts));
+        } catch {}
+
+        if (cloudConfiguredRef.current) {
+          const result = await executePushMirror();
+          msg = result.ok
+            ? `ទិន្នន័យ ${activeBranchLabel} ត្រូវបានរក្សាទុកទៅ Supabase (គ្មានស្ទួន, លុប/អាប់ដេតតាម ID) រួចរាល់! អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។`
+            : 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ ប៉ុន្តែទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។';
+        }
       }
       setIsSettingsOpen(false);
       setClosedMessage(msg);
       try {
         window.close();
-      } catch {
-        // Browser may block script-initiated tab closing; overlay confirms safe exit
-      }
+      } catch {}
     }
   };
 
@@ -516,28 +691,30 @@ export default function HomePage() {
     return Object.values(ordersByTable).filter((items) => items && items.length > 0).length;
   }, [ordersByTable]);
 
-  // Persist tables list
+  // Persist branch-scoped tables list
   const saveTablesList = (next: string[]) => {
     setTablesList(next);
+    if (!activeBranch) return;
     try {
-      localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(next));
-    } catch (e) {
-      console.warn('Failed to save tables list:', e);
-    }
+      localStorage.setItem(branchStorageKeys(activeBranch).tables, JSON.stringify(next));
+    } catch {}
   };
 
   const handleAddTable = (tableName: string) => {
+    if (!activeBranch) return;
     if (!tablesList.includes(tableName)) {
       const next = [...tablesList, tableName];
       saveTablesList(next);
       lastMutationAtRef.current = Date.now();
       if (cloudConfiguredRef.current) {
-        void cloudAddTable(tableName, next.length - 1);
+        void cloudAddTable(activeBranch, tableName, next.length - 1);
       }
     }
   };
 
   const handleDeleteTable = (tableName: string) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
     const nextTables = tablesList.filter((t) => t !== tableName);
     saveTablesList(nextTables);
 
@@ -545,7 +722,7 @@ export default function HomePage() {
       const next = { ...prev };
       delete next[tableName];
       try {
-        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(keys.orders, JSON.stringify(next));
       } catch {}
       return next;
     });
@@ -555,91 +732,91 @@ export default function HomePage() {
     }
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudDeleteTable(tableName);
+      void cloudDeleteTable(activeBranch, tableName);
     }
   };
 
-  // Save food items to localStorage
   const handleUpdateFoodItems = (items: FoodItem[]) => {
     setFoodItems(items);
+    if (!activeBranch) return;
     try {
-      localStorage.setItem(FOOD_STORAGE_KEY, JSON.stringify(items));
-    } catch (e) {
-      console.warn('Failed to save foods to localStorage:', e);
-    }
+      localStorage.setItem(branchStorageKeys(activeBranch).foods, JSON.stringify(items));
+    } catch {}
   };
 
   const handleAddFood = (newItem: FoodItem) => {
+    if (!activeBranch) return;
     const updated = [newItem, ...foodItems];
     handleUpdateFoodItems(updated);
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudSaveFood(newItem);
+      void cloudSaveFood(activeBranch, newItem);
     }
   };
 
   const handleUpdateFood = (updatedItem: FoodItem) => {
+    if (!activeBranch) return;
     const updated = foodItems.map((f) => (f.id === updatedItem.id ? updatedItem : f));
     handleUpdateFoodItems(updated);
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudSaveFood(updatedItem);
+      void cloudSaveFood(activeBranch, updatedItem);
     }
   };
 
   const handleDeleteFood = (id: string) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
     const updated = foodItems.filter((f) => f.id !== id);
     handleUpdateFoodItems(updated);
-    // Remove from all active table orders if present
     setOrdersByTable((prev) => {
       const next = { ...prev };
       Object.keys(next).forEach((tbl) => {
         next[tbl] = next[tbl].filter((it) => it.itemId !== id);
       });
       try {
-        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(keys.orders, JSON.stringify(next));
       } catch {}
       return next;
     });
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudDeleteFood(id);
+      void cloudDeleteFood(activeBranch, id);
     }
   };
 
-  // Update order items for a specific table
   const handleUpdateTableOrder = (table: string, newItems: OrderItem[]) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
     setOrdersByTable((prev) => {
       const next = { ...prev, [table]: newItems };
       try {
-        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(next));
-      } catch (e) {
-        console.warn('Failed to save table order:', e);
-      }
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
       return next;
     });
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudSaveTableOrder(table, newItems);
+      void cloudSaveTableOrder(activeBranch, table, newItems);
     }
   };
 
-  // Transfer all orders from one table to another (move / merge to larger table)
   const handleTransferTableOrder = (sourceTable: string, targetTable: string) => {
-    if (!sourceTable || !targetTable || sourceTable === targetTable) return;
-    setOrdersByTable((prev) => {
-      const sourceItems = prev[sourceTable] || [];
-      if (sourceItems.length === 0) return prev;
-      const targetItems = prev[targetTable] || [];
+    if (!activeBranch || sourceTable === targetTable) return;
+    const keys = branchStorageKeys(activeBranch);
+    const sourceItems = ordersByTable[sourceTable] || [];
+    if (sourceItems.length === 0) return;
 
-      // Merge items: combine quantities for matching itemId, note, and sellingPrice
+    setOrdersByTable((prev) => {
+      const targetItems = prev[targetTable] || [];
       const merged: OrderItem[] = [...targetItems];
+
       sourceItems.forEach((sItem) => {
         const existingIdx = merged.findIndex(
-          (t) =>
-            t.itemId === sItem.itemId &&
-            (t.note || '') === (sItem.note || '') &&
-            t.sellingPrice === sItem.sellingPrice
+          (tItem) =>
+            tItem.itemId === sItem.itemId &&
+            (tItem.note || '') === (sItem.note || '') &&
+            tItem.sellingPrice === sItem.sellingPrice
         );
         if (existingIdx >= 0) {
           merged[existingIdx] = {
@@ -656,55 +833,85 @@ export default function HomePage() {
         [sourceTable]: [],
         [targetTable]: merged,
       };
-
       try {
-        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(next));
-      } catch (e) {
-        console.warn('Failed to save transferred orders:', e);
-      }
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
       return next;
     });
 
-    // Auto-switch to the target table so the cashier immediately sees the transferred orders
+    if (!tablesList.includes(targetTable)) {
+      saveTablesList([...tablesList, targetTable]);
+    }
     setActiveTable(targetTable);
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudTransferOrder(sourceTable, targetTable);
+      void cloudTransferOrder(activeBranch, sourceTable, targetTable);
     }
   };
 
-  // Complete Sale for a table
   const handleCompleteSale = (receipt: SaleReceipt) => {
+    if (!activeBranch) return;
+    const keys = branchStorageKeys(activeBranch);
     const updatedReceipts = [receipt, ...salesReceipts];
     setSalesReceipts(updatedReceipts);
     try {
-      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
-    } catch (e) {
-      console.warn('Failed to save sale receipt to localStorage:', e);
-    }
+      localStorage.setItem(keys.receipts, JSON.stringify(updatedReceipts));
+    } catch {}
+
+    setOrdersByTable((prev) => {
+      const next = { ...prev, [receipt.tableNo]: [] };
+      try {
+        localStorage.setItem(keys.orders, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
-      void cloudSaveReceipt(receipt);
+      void cloudSaveReceipt(activeBranch, receipt);
     }
-    // Show thermal receipt modal immediately
+
     setCompletedReceipt(receipt);
     setIsReceiptModalOpen(true);
   };
 
-  if (!isClient) {
+  // Loading state before checking auth status
+  if (!isClient || authChecking) {
     return (
-      <div
-        className="min-h-screen flex items-center justify-center text-sm font-['Kantumruy_Pro',sans-serif]"
-        style={{ color: 'var(--t-text-muted)' }}
-      >
-        កំពុងដំណើរការកម្មវិធី អាហារដ្ឋាន ចឹកមី...
+      <div className="min-h-screen flex items-center justify-center font-['Kantumruy_Pro',sans-serif]">
+        <div
+          className="flex flex-col items-center gap-3 p-6 rounded-2xl border theme-card"
+          style={{
+            backgroundColor: 'var(--t-surface-card)',
+            borderColor: 'var(--t-border-card)',
+          }}
+        >
+          <Loader2 className="w-7 h-7 animate-spin" style={{ color: 'var(--t-accent)' }} />
+          <p className="text-xs font-semibold" style={{ color: 'var(--t-text-muted)' }}>
+            កំពុងផ្ទុក អាហារដ្ឋាន ចឹកមី...
+          </p>
+        </div>
       </div>
+    );
+  }
+
+  // Unauthenticated gate: username + password login (NO Gmail!) or one-time 3-account setup
+  if (!currentAccount) {
+    return (
+      <LoginScreen
+        setupRequired={setupRequired}
+        persistence={authPersistence}
+        schemaMissing={authSchemaMissing}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        onAuthenticated={handleAuthenticated}
+      />
     );
   }
 
   return (
     <div className="min-h-screen flex flex-col font-['Kantumruy_Pro',sans-serif]">
-      {/* Top Header with 4-Theme Segmented Switcher, Close App & Gear Menu */}
+      {/* Top Header */}
       <Navbar
         currentView={currentView}
         activeTable={activeTable}
@@ -712,49 +919,148 @@ export default function HomePage() {
         onChangeTheme={setThemeMode}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onRequestCloseApp={() => setPendingAppAction({ type: 'close-app' })}
+        accountName={currentAccount.username}
+        accountRole={currentAccount.role}
+        activeShopName={
+          currentAccount.role === 'owner'
+            ? ownerView === 'overview'
+              ? `${currentAccount.displayName} (មើលទាំង ២ ហាង)`
+              : `${currentAccount.displayName} · ${activeBranchLabel}`
+            : currentAccount.displayName
+        }
+        onLogout={handleLogout}
       />
 
-      {/* Main View Area (with padding-bottom for BottomNav) */}
+      {/* Owner-Only Branch Switcher (Hidden completely from Shop 2 and Shop 3!) */}
+      {currentAccount.role === 'owner' && (
+        <div
+          className="no-print border-b px-3 sm:px-6 py-2"
+          style={{
+            backgroundColor: 'var(--t-surface-nested)',
+            borderColor: 'var(--t-border)',
+          }}
+        >
+          <div className="max-w-7xl mx-auto flex items-center gap-1.5 overflow-x-auto scrollbar-thin">
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('overview')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'overview' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'overview'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              <span>សរុបម្ចាស់ (២ ហាង)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('shop2')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'shop2' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'shop2'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>{shop2Account?.displayName || 'ហាងទី២'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectOwnerView('shop3')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all border ${
+                ownerView === 'shop3' ? 'theme-cta border-transparent' : ''
+              }`}
+              style={
+                ownerView === 'shop3'
+                  ? undefined
+                  : {
+                      backgroundColor: 'var(--t-surface-card)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-secondary)',
+                    }
+              }
+            >
+              <Store className="w-3.5 h-3.5" />
+              <span>{shop3Account?.displayName || 'ហាងទី៣'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main View Area */}
       <main className="flex-1 pb-24">
-        {currentView === 'pos' && (
-          <POSView
-            foodItems={foodItems}
-            ordersByTable={ordersByTable}
-            tablesList={tablesList}
-            activeTable={activeTable}
-            onSelectTable={setActiveTable}
-            onAddTable={handleAddTable}
-            onDeleteTable={handleDeleteTable}
-            onUpdateTableOrder={handleUpdateTableOrder}
-            onTransferTableOrder={handleTransferTableOrder}
-            onCompleteSale={handleCompleteSale}
+        {currentAccount.role === 'owner' && ownerView === 'overview' ? (
+          <OwnerOverview
+            branches={overviewBranches}
+            cloudStatus={cloudStatus}
+            isLoading={isOverviewLoading}
+            onRefresh={() => void refreshOwnerOverview()}
+            onEnterBranch={(branchId) => {
+              handleSelectOwnerView(branchId);
+              setCurrentView('pos');
+            }}
+            onOpenSettings={() => setIsSettingsOpen(true)}
           />
-        )}
+        ) : (
+          <>
+            {currentView === 'pos' && (
+              <POSView
+                foodItems={foodItems}
+                ordersByTable={ordersByTable}
+                tablesList={tablesList}
+                activeTable={activeTable}
+                onSelectTable={setActiveTable}
+                onAddTable={handleAddTable}
+                onDeleteTable={handleDeleteTable}
+                onUpdateTableOrder={handleUpdateTableOrder}
+                onTransferTableOrder={handleTransferTableOrder}
+                onCompleteSale={handleCompleteSale}
+              />
+            )}
 
-        {currentView === 'food' && (
-          <FoodManagementView
-            foodItems={foodItems}
-            onAddFood={handleAddFood}
-            onUpdateFood={handleUpdateFood}
-            onDeleteFood={handleDeleteFood}
-          />
-        )}
+            {currentView === 'food' && (
+              <FoodManagementView
+                foodItems={foodItems}
+                onAddFood={handleAddFood}
+                onUpdateFood={handleUpdateFood}
+                onDeleteFood={handleDeleteFood}
+              />
+            )}
 
-        {currentView === 'reports' && (
-          <ReportsView salesReceipts={salesReceipts} themeMode={themeMode} />
+            {currentView === 'reports' && (
+              <ReportsView salesReceipts={salesReceipts} themeMode={themeMode} />
+            )}
+          </>
         )}
       </main>
 
-      {/* របាទំព័រទាំងបី ដាក់មកខាងក្រោម (Bottom Navigation Bar) */}
-      <BottomNav
-        currentView={currentView}
-        onViewChange={(v) => {
-          setCurrentView(v);
-        }}
-        occupiedTableCount={occupiedTableCount}
-      />
+      {/* Bottom Navigation Bar (shown when inside a shop) */}
+      {activeBranch && (
+        <BottomNav
+          currentView={currentView}
+          onViewChange={(v) => setCurrentView(v)}
+          occupiedTableCount={occupiedTableCount}
+        />
+      )}
 
-      {/* Settings Modal (4-Theme Gallery, Backup & Cloud Sync) */}
+      {/* Settings Modal */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
@@ -763,12 +1069,20 @@ export default function HomePage() {
         cloudStatus={cloudStatus}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
-        onSyncPull={() => setPendingAppAction({ type: 'pull-mirror' })}
-        onSyncPush={() => setPendingAppAction({ type: 'push-mirror' })}
-        onExportBackup={handleExportBackup}
-        onImportBackupFile={handleImportBackupFile}
+        onSyncPull={activeBranch ? () => setPendingAppAction({ type: 'pull-mirror' }) : () => void refreshOwnerOverview()}
+        onSyncPush={activeBranch ? () => setPendingAppAction({ type: 'push-mirror' }) : undefined}
+        onExportBackup={activeBranch ? handleExportBackup : undefined}
+        onImportBackupFile={activeBranch ? handleImportBackupFile : undefined}
         backupFeedback={backupFeedback}
         syncFeedback={syncFeedback}
+        currentAccount={currentAccount}
+        accounts={allAccounts}
+        onAccountsUpdated={(nextCurr, nextAll) => {
+          setCurrentAccount(nextCurr);
+          setAllAccounts(nextAll);
+        }}
+        onLogout={handleLogout}
+        activeBranchLabel={activeBranchLabel || currentAccount.displayName}
       />
 
       {/* Checkout Receipt Modal */}
@@ -778,35 +1092,35 @@ export default function HomePage() {
         onClose={() => setIsReceiptModalOpen(false)}
       />
 
-      {/* App Close / Supabase Mirror Sync / Backup Restore Confirm Dialog */}
+      {/* Close App / Sync Mirror / Backup Restore Confirm Dialog */}
       <ConfirmDialog
         isOpen={Boolean(pendingAppAction)}
         title={
           pendingAppAction?.type === 'close-app'
             ? 'បញ្ជាក់ការបិទកម្មវិធី'
             : pendingAppAction?.type === 'push-mirror'
-            ? 'បញ្ជាក់ Local → Supabase'
+            ? `បញ្ជាក់ Local → Supabase (${activeBranchLabel})`
             : pendingAppAction?.type === 'pull-mirror'
-            ? 'បញ្ជាក់ Supabase → Local'
-            : 'បញ្ជាក់ការស្ដារ Backup'
+            ? `បញ្ជាក់ Supabase → Local (${activeBranchLabel})`
+            : `បញ្ជាក់ការស្ដារ Backup (${activeBranchLabel})`
         }
         message={
           pendingAppAction?.type === 'close-app'
-            ? 'តើលោកអ្នកពិតជាចង់បិទកម្មវិធី ហើយរក្សាទុកទិន្នន័យចុងក្រោយទៅ Supabase មែនទេ?'
+            ? `តើលោកអ្នកពិតជាចង់បិទកម្មវិធី ហើយរក្សាទុកទិន្នន័យចុងក្រោយរបស់ "${activeBranchLabel || currentAccount.displayName}" ទៅ Supabase មែនទេ?`
             : pendingAppAction?.type === 'push-mirror'
-            ? 'តើលោកអ្នកចង់រក្សាទុកទិន្នន័យពីឧបករណ៍នេះ (Local) ទៅ Supabase មែនទេ?'
+            ? `តើលោកអ្នកចង់រក្សាទុកទិន្នន័យ Local របស់ "${activeBranchLabel}" ទៅ Supabase មែនទេ?`
             : pendingAppAction?.type === 'pull-mirror'
-            ? 'តើលោកអ្នកចង់ទាញយកទិន្នន័យពី Supabase មកជំនួសទិន្នន័យក្នុងឧបករណ៍នេះ (Local) មែនទេ?'
+            ? `តើលោកអ្នកចង់ទាញយកទិន្នន័យពី Supabase មកជំនួសទិន្នន័យ Local របស់ "${activeBranchLabel}" មែនទេ?`
             : pendingAppAction?.type === 'restore-backup'
-            ? `រកឃើញ៖ តុ ${pendingAppAction.backup.tablesList.length}, មុខម្ហូប ${pendingAppAction.backup.foodItems.length}, វិក្កយបត្រ ${pendingAppAction.backup.salesReceipts.length}។ តើលោកអ្នកចង់ស្ដារទិន្នន័យនេះមែនទេ?`
+            ? `រកឃើញ៖ តុ ${pendingAppAction.backup.tablesList.length}, មុខម្ហូប ${pendingAppAction.backup.foodItems.length}, វិក្កយបត្រ ${pendingAppAction.backup.salesReceipts.length}។ តើលោកអ្នកចង់ស្ដារទិន្នន័យនេះចូល "${activeBranchLabel}" មែនទេ?`
             : ''
         }
         warningText={
           pendingAppAction?.type === 'close-app' || pendingAppAction?.type === 'push-mirror'
-            ? 'មិនស្ទួនទិន្នន័យ៖ ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលបានលុបនៅ Local នឹងត្រូវលុបចេញពី Supabase ដូចគ្នា។'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលបានលុបនៅ Local នឹងត្រូវលុបចេញពី Supabase ដូចគ្នា (មិនប៉ះពាល់ហាងផ្សេង)។'
             : pendingAppAction?.type === 'pull-mirror'
-            ? 'មិនស្ទួនទិន្នន័យ៖ ទិន្នន័យក្នុង Local នឹងត្រូវអាប់ដេត និងលុបឲ្យដូច Supabase ទាំងស្រុង។'
-            : 'ទិន្នន័យបច្ចុប្បន្នក្នុងឧបករណ៍ (និង Supabase បើបានភ្ជាប់) នឹងត្រូវជំនួសដោយឯកសារ Backup នេះ។'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ទិន្នន័យក្នុង Local របស់ហាងនេះនឹងត្រូវអាប់ដេត និងលុបឲ្យដូច Supabase ទាំងស្រុង។'
+            : 'ទិន្នន័យបច្ចុប្បន្នរបស់ហាងនេះ (និង Supabase បើបានភ្ជាប់) នឹងត្រូវជំនួសដោយឯកសារ Backup នេះ។'
         }
         confirmLabel={
           pendingAppAction?.type === 'close-app'
@@ -823,7 +1137,7 @@ export default function HomePage() {
         onCancel={() => setPendingAppAction(null)}
       />
 
-      {/* Safe Exit Saved Overlay (when browser blocks window.close()) */}
+      {/* Safe Exit Saved Overlay */}
       {closedMessage && (
         <div
           className="fixed inset-0 z-[90] flex items-center justify-center p-4 backdrop-blur-md"
@@ -856,16 +1170,14 @@ export default function HomePage() {
                 {closedMessage}
               </p>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setClosedMessage(null)}
-                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold theme-cta"
-              >
-                <Power className="w-3.5 h-3.5" />
-                <span>បើកកម្មវិធីបន្ត</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setClosedMessage(null)}
+              className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold theme-cta"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>បើកកម្មវិធីបន្ត</span>
+            </button>
           </div>
         </div>
       )}

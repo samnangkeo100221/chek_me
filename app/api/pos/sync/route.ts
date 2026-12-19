@@ -4,24 +4,29 @@ import {
   mapDomainFoodToDb,
   mapDomainReceiptToDb,
 } from '@/lib/supabase-server';
+import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import {
   sanitizeFoodItem,
   sanitizeOrderItems,
   sanitizeReceipt,
   sanitizeTableName,
 } from '@/lib/pos-validation';
-
 import type { FoodItem, SaleReceipt } from '@/lib/types';
+import type { BranchId } from '@/lib/auth-types';
 
 export const dynamic = 'force-dynamic';
 
-async function deleteMissingKeys(
+async function deleteMissingKeysForBranch(
   supabase: NonNullable<ReturnType<typeof getSupabaseServerClient>>,
   table: string,
   pkColumn: string,
+  branchId: BranchId,
   keepKeys: Set<string>
 ): Promise<{ deleted: number; error: string | null }> {
-  const { data: existingRows, error: readErr } = await supabase.from(table).select(pkColumn);
+  const { data: existingRows, error: readErr } = await supabase
+    .from(table)
+    .select(pkColumn)
+    .eq('branch_id', branchId);
   if (readErr) {
     return { deleted: 0, error: readErr.message };
   }
@@ -34,10 +39,13 @@ async function deleteMissingKeys(
     return { deleted: 0, error: null };
   }
 
-  // Delete in safe batches of 100
   for (let i = 0; i < toDelete.length; i += 100) {
     const batch = toDelete.slice(i, i + 100);
-    const { error: delErr } = await supabase.from(table).delete().in(pkColumn, batch);
+    const { error: delErr } = await supabase
+      .from(table)
+      .delete()
+      .eq('branch_id', branchId)
+      .in(pkColumn, batch);
     if (delErr) {
       return { deleted: i, error: delErr.message };
     }
@@ -46,6 +54,10 @@ async function deleteMissingKeys(
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireRequestAuth(req);
+  if (!auth) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const supabase = getSupabaseServerClient();
   if (!supabase) {
     return NextResponse.json(
@@ -55,7 +67,18 @@ export async function POST(req: NextRequest) {
   }
   try {
     const body = await req.json();
+    const branchId = resolveAuthorizedBranch(auth, body?.branchId);
+    if (!branchId) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
     const isMirror = body?.mode === 'mirror';
+
+    if (isMirror && !Array.isArray(body?.tablesList)) {
+      return NextResponse.json(
+        { error: 'Invalid tablesList payload for mirror sync.' },
+        { status: 400 }
+      );
+    }
 
     const tablesRaw = Array.isArray(body?.tablesList) ? body.tablesList : [];
     const tables: string[] = Array.from(
@@ -67,19 +90,10 @@ export async function POST(req: NextRequest) {
       )
     );
 
-    if (isMirror && !Array.isArray(body?.tablesList)) {
-      return NextResponse.json(
-        { error: 'Invalid tablesList payload for mirror sync.' },
-        { status: 400 }
-      );
-    }
-
     const foods: FoodItem[] = (Array.isArray(body?.foodItems) ? body.foodItems : [])
       .slice(0, 500)
       .map((entry: unknown) => sanitizeFoodItem(entry))
       .filter((x: FoodItem | null): x is FoodItem => x !== null);
-
-    // Deduplicate incoming arrays by PK to guarantee zero duplicate conflicts
     const foodsById = new Map<string, FoodItem>(foods.map((f) => [f.id, f]));
     const uniqueFoods = Array.from(foodsById.values());
 
@@ -97,7 +111,10 @@ export async function POST(req: NextRequest) {
         ? (body.ordersByTable as Record<string, unknown>)
         : {};
     const nowIso = new Date().toISOString();
-    const ordersMap = new Map<string, { table_name: string; items: ReturnType<typeof sanitizeOrderItems>; updated_at: string }>();
+    const ordersMap = new Map<
+      string,
+      { branch_id: BranchId; table_name: string; items: ReturnType<typeof sanitizeOrderItems>; updated_at: string }
+    >();
     Object.entries(rawOrders)
       .slice(0, 100)
       .forEach(([k, v]) => {
@@ -105,6 +122,7 @@ export async function POST(req: NextRequest) {
         if (!cleanName) return;
         const cleanItems = sanitizeOrderItems(v);
         ordersMap.set(cleanName, {
+          branch_id: branchId,
           table_name: cleanName,
           items: cleanItems,
           updated_at: nowIso,
@@ -112,15 +130,14 @@ export async function POST(req: NextRequest) {
       });
     const orderRows = Array.from(ordersMap.values());
 
-    // Step 1: Upsert all current local records by primary key (updates existing IDs, inserts new ones)
     const upsertTasks = [];
     if (tables.length > 0) {
       upsertTasks.push(
         supabase
           .from('pos_tables')
           .upsert(
-            tables.map((name, idx) => ({ name, sort_order: idx })),
-            { onConflict: 'name' }
+            tables.map((name, idx) => ({ branch_id: branchId, name, sort_order: idx })),
+            { onConflict: 'branch_id,name' }
           )
       );
     }
@@ -128,19 +145,27 @@ export async function POST(req: NextRequest) {
       upsertTasks.push(
         supabase
           .from('pos_foods')
-          .upsert(uniqueFoods.map(mapDomainFoodToDb), { onConflict: 'id' })
+          .upsert(
+            uniqueFoods.map((f) => mapDomainFoodToDb(f, branchId)),
+            { onConflict: 'branch_id,id' }
+          )
       );
     }
     if (orderRows.length > 0) {
       upsertTasks.push(
-        supabase.from('pos_table_orders').upsert(orderRows, { onConflict: 'table_name' })
+        supabase
+          .from('pos_table_orders')
+          .upsert(orderRows, { onConflict: 'branch_id,table_name' })
       );
     }
     if (uniqueReceipts.length > 0) {
       upsertTasks.push(
         supabase
           .from('pos_receipts')
-          .upsert(uniqueReceipts.map(mapDomainReceiptToDb), { onConflict: 'id' })
+          .upsert(
+            uniqueReceipts.map((r) => mapDomainReceiptToDb(r, branchId)),
+            { onConflict: 'branch_id,id' }
+          )
       );
     }
 
@@ -154,7 +179,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Step 2: In mirror mode, remove records from Supabase that were deleted locally
     let deletedCounts = { tables: 0, foods: 0, orders: 0, receipts: 0 };
     if (isMirror) {
       const keepTables = new Set(tables);
@@ -163,10 +187,10 @@ export async function POST(req: NextRequest) {
       const keepReceipts = new Set(uniqueReceipts.map((r) => r.id));
 
       const [delTables, delFoods, delOrders, delReceipts] = await Promise.all([
-        deleteMissingKeys(supabase, 'pos_tables', 'name', keepTables),
-        deleteMissingKeys(supabase, 'pos_foods', 'id', keepFoods),
-        deleteMissingKeys(supabase, 'pos_table_orders', 'table_name', keepOrders),
-        deleteMissingKeys(supabase, 'pos_receipts', 'id', keepReceipts),
+        deleteMissingKeysForBranch(supabase, 'pos_tables', 'name', branchId, keepTables),
+        deleteMissingKeysForBranch(supabase, 'pos_foods', 'id', branchId, keepFoods),
+        deleteMissingKeysForBranch(supabase, 'pos_table_orders', 'table_name', branchId, keepOrders),
+        deleteMissingKeysForBranch(supabase, 'pos_receipts', 'id', branchId, keepReceipts),
       ]);
 
       const firstDelErr = delTables.error || delFoods.error || delOrders.error || delReceipts.error;
@@ -188,6 +212,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      branchId,
       mode: isMirror ? 'mirror' : 'merge',
       counts: {
         tables: tables.length,

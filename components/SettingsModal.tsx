@@ -4,6 +4,8 @@ import React from 'react';
 import { ThemeMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import PWAInstallButton from './PWAInstallButton';
+import AccountManagerSection from './AccountManagerSection';
+import type { PublicAccount } from '@/lib/auth-types';
 import {
   Check,
   Cloud,
@@ -12,6 +14,7 @@ import {
   DatabaseBackup,
   Download,
   FolderUp,
+  LogOut,
   Moon,
   Palette,
   RefreshCw,
@@ -23,13 +26,26 @@ import {
 } from 'lucide-react';
 import type { CloudSyncStatus } from '@/lib/pos-api';
 
-const SUPABASE_SCHEMA_SQL = `create table if not exists public.pos_tables (
-  name text primary key,
+const SUPABASE_SCHEMA_SQL = `create table if not exists public.pos_accounts (
+  id text primary key check (id in ('owner', 'shop2', 'shop3')),
+  role text not null check (role in ('owner', 'branch')),
+  branch_id text check (branch_id is null or branch_id in ('shop2', 'shop3')),
+  display_name text not null,
+  username text not null unique,
+  password_hash text not null,
+  session_version integer not null default 1,
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.pos_tables (
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  name text not null,
   sort_order integer not null default 0,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  primary key (branch_id, name)
 );
 create table if not exists public.pos_foods (
-  id text primary key,
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  id text not null,
   name text not null,
   category text not null default 'ផ្សេងៗ',
   initial_letter text not null default '',
@@ -38,15 +54,19 @@ create table if not exists public.pos_foods (
   selling_price numeric(12, 2) not null default 0 check (selling_price >= 0),
   available boolean not null default true,
   created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  primary key (branch_id, id)
 );
 create table if not exists public.pos_table_orders (
-  table_name text primary key,
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  table_name text not null,
   items jsonb not null default '[]'::jsonb,
-  updated_at timestamptz not null default now()
+  updated_at timestamptz not null default now(),
+  primary key (branch_id, table_name)
 );
 create table if not exists public.pos_receipts (
-  id text primary key,
+  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
+  id text not null,
   invoice_no text not null,
   "timestamp" bigint not null,
   table_no text not null,
@@ -58,11 +78,57 @@ create table if not exists public.pos_receipts (
   change_amount numeric(14, 2) not null default 0 check (change_amount >= 0),
   payment_method text not null default 'cash' check (payment_method in ('cash', 'khqr', 'card')),
   notes text,
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  primary key (branch_id, id)
 );
-create index if not exists idx_pos_receipts_timestamp on public.pos_receipts ("timestamp" desc);
-create index if not exists idx_pos_foods_created_at on public.pos_foods (created_at desc);
-create index if not exists idx_pos_tables_sort_order on public.pos_tables (sort_order asc, created_at asc);
+alter table public.pos_tables add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_foods add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_table_orders add column if not exists branch_id text not null default 'shop2';
+alter table public.pos_receipts add column if not exists branch_id text not null default 'shop2';
+do $$
+declare pk_name text; pk_cols text[];
+begin
+  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
+  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_tables'::regclass and c.contype = 'p' group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'name'] then
+    execute format('alter table public.pos_tables drop constraint %I', pk_name);
+    alter table public.pos_tables add primary key (branch_id, name);
+  end if;
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
+  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_foods'::regclass and c.contype = 'p' group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
+    execute format('alter table public.pos_foods drop constraint %I', pk_name);
+    alter table public.pos_foods add primary key (branch_id, id);
+  end if;
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
+  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_table_orders'::regclass and c.contype = 'p' group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'table_name'] then
+    execute format('alter table public.pos_table_orders drop constraint %I', pk_name);
+    alter table public.pos_table_orders add primary key (branch_id, table_name);
+  end if;
+  pk_name := null; pk_cols := null;
+  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
+  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
+  where c.conrelid = 'public.pos_receipts'::regclass and c.contype = 'p' group by c.conname;
+  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
+    execute format('alter table public.pos_receipts drop constraint %I', pk_name);
+    alter table public.pos_receipts add primary key (branch_id, id);
+  end if;
+end $$;
+create index if not exists idx_pos_receipts_branch_ts on public.pos_receipts (branch_id, "timestamp" desc);
+create index if not exists idx_pos_foods_branch_created on public.pos_foods (branch_id, created_at desc);
+create index if not exists idx_pos_tables_branch_sort on public.pos_tables (branch_id, sort_order asc, created_at asc);
+create index if not exists idx_pos_accounts_username on public.pos_accounts (lower(username));
+alter table public.pos_accounts enable row level security;
 alter table public.pos_tables enable row level security;
 alter table public.pos_foods enable row level security;
 alter table public.pos_table_orders enable row level security;
@@ -82,6 +148,11 @@ interface SettingsModalProps {
   onImportBackupFile?: (file: File) => void;
   backupFeedback?: string | null;
   syncFeedback?: string | null;
+  currentAccount?: PublicAccount | null;
+  accounts?: PublicAccount[];
+  onAccountsUpdated?: (nextCurrent: PublicAccount, nextAll: PublicAccount[]) => void;
+  onLogout?: () => void;
+  activeBranchLabel?: string;
 }
 
 export function getThemeIcon(mode: ThemeMode, className = 'w-4 h-4') {
@@ -111,6 +182,11 @@ export default function SettingsModal({
   onImportBackupFile,
   backupFeedback = null,
   syncFeedback = null,
+  currentAccount = null,
+  accounts = [],
+  onAccountsUpdated,
+  onLogout,
+  activeBranchLabel,
 }: SettingsModalProps) {
   const [copiedSql, setCopiedSql] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -183,6 +259,15 @@ export default function SettingsModal({
           </button>
         </div>
 
+        {/* Account Credentials Manager (Owner edits all 3; Branch edits self) */}
+        {currentAccount && onAccountsUpdated && (
+          <AccountManagerSection
+            currentAccount={currentAccount}
+            accounts={accounts}
+            onAccountsUpdated={onAccountsUpdated}
+          />
+        )}
+
         {/* Install App (PWA) Section */}
         <PWAInstallButton variant="card" />
 
@@ -246,11 +331,16 @@ export default function SettingsModal({
             </div>
 
             <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-              {cloudStatus === 'schema_missing' && (
+              {activeBranchLabel && (
                 <button
                   type="button"
                   onClick={handleCopySql}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all"
+                  style={{
+                    backgroundColor: 'var(--t-surface-elevated)',
+                    borderColor: 'var(--t-border-strong)',
+                    color: 'var(--t-text-primary)',
+                  }}
                 >
                   {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedSql ? 'បានចម្លង SQL!' : 'ចម្លង SQL'}</span>
@@ -489,12 +579,32 @@ export default function SettingsModal({
 
         {/* Footer */}
         <div
-          className="flex items-center justify-between pt-3 border-t text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t text-xs"
           style={{ borderColor: 'var(--t-border)' }}
         >
-          <span style={{ color: 'var(--t-text-muted)' }}>
-            រក្សាទុកក្រដាសបោះពុម្ពពណ៌សស្អាត (Print-Clean White Paper) ជានិច្ច
-          </span>
+          <div className="flex items-center gap-2">
+            {onLogout && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onLogout();
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all"
+                style={{
+                  backgroundColor: 'var(--t-rose-soft)',
+                  borderColor: 'var(--t-rose-border)',
+                  color: 'var(--t-rose-text)',
+                }}
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>ចាកចេញពីគណនី</span>
+              </button>
+            )}
+            <span className="hidden sm:inline" style={{ color: 'var(--t-text-muted)' }}>
+              {activeBranchLabel ? `ទិន្នន័យ៖ ${activeBranchLabel}` : 'Print-Clean White Paper'}
+            </span>
+          </div>
           <button
             type="button"
             onClick={onClose}
