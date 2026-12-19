@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useSyncExternalStore, useMemo } from 'react';
 import { FoodItem, OrderItem, SaleReceipt, ThemeMode, ViewMode } from '@/lib/types';
-import { DEFAULT_TABLES, INITIAL_FOOD_ITEMS, INITIAL_SALES_RECEIPTS } from '@/lib/data';
 import { THEME_STORAGE_KEY, applyThemeToDocument, getSavedThemeMode } from '@/lib/theme';
 import Navbar from '@/components/Navbar';
 import BottomNav from '@/components/BottomNav';
@@ -17,7 +16,6 @@ import {
   cloudDeleteFood,
   cloudDeleteTable,
   cloudPushSnapshot,
-  cloudReplaceFoods,
   cloudSaveFood,
   cloudSaveReceipt,
   cloudSaveTableOrder,
@@ -25,61 +23,34 @@ import {
   fetchCloudState,
   type CloudSyncStatus,
 } from '@/lib/pos-api';
+import {
+  sanitizeFoodItem,
+  sanitizeOrderItems,
+  sanitizeReceipt,
+  sanitizeTableName,
+} from '@/lib/pos-validation';
+import { CheckCircle2, Power } from 'lucide-react';
 
-const FOOD_STORAGE_KEY = 'chak_mey_pos_foods_v2';
-const RECEIPT_STORAGE_KEY = 'chak_mey_pos_receipts_v2';
-const TABLE_ORDERS_STORAGE_KEY = 'chak_mey_pos_table_orders_v2';
-const TABLES_LIST_STORAGE_KEY = 'chak_mey_pos_tables_v1';
+interface BackupPayload {
+  tablesList: string[];
+  foodItems: FoodItem[];
+  ordersByTable: Record<string, OrderItem[]>;
+  salesReceipts: SaleReceipt[];
+  exportedAt?: string;
+}
+
+type PendingAppAction =
+  | { type: 'close-app' }
+  | { type: 'push-mirror' }
+  | { type: 'pull-mirror' }
+  | { type: 'restore-backup'; backup: BackupPayload };
+
+const FOOD_STORAGE_KEY = 'chak_mey_pos_foods_v3';
+const RECEIPT_STORAGE_KEY = 'chak_mey_pos_receipts_v3';
+const TABLE_ORDERS_STORAGE_KEY = 'chak_mey_pos_table_orders_v3';
+const TABLES_LIST_STORAGE_KEY = 'chak_mey_pos_tables_v3';
 
 const emptySubscribe = () => () => {};
-
-// Initial sample table orders
-const INITIAL_TABLE_ORDERS: Record<string, OrderItem[]> = {
-  'តុ ១': [
-    {
-      itemId: 'food-1',
-      name: 'បាយឆាសាច់គោ',
-      category: 'បាយ និង ឆា',
-      initialLetter: 'ប',
-      image: '',
-      costPrice: 8000,
-      sellingPrice: 14000,
-      quantity: 2,
-    },
-    {
-      itemId: 'food-10',
-      name: 'កាហ្វេទឹកដោះគោទឹកកក',
-      category: 'ភេសជ្ជៈ',
-      initialLetter: 'ក',
-      image: '',
-      costPrice: 2000,
-      sellingPrice: 5000,
-      quantity: 2,
-    },
-  ],
-  'តុ ៣': [
-    {
-      itemId: 'food-3',
-      name: 'ឡុកឡាក់សាច់គោបារាំង',
-      category: 'បាយ និង ឆា',
-      initialLetter: 'ឡ',
-      image: '',
-      costPrice: 10000,
-      sellingPrice: 18000,
-      quantity: 1,
-    },
-    {
-      itemId: 'food-11',
-      name: 'តែក្រូចឆ្មារទឹកកក',
-      category: 'ភេសជ្ជៈ',
-      initialLetter: 'ត',
-      image: '',
-      costPrice: 1800,
-      sellingPrice: 4500,
-      quantity: 2,
-    },
-  ],
-};
 
 export default function HomePage() {
   const isClient = useSyncExternalStore(emptySubscribe, () => true, () => false);
@@ -95,6 +66,9 @@ export default function HomePage() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const [pendingAppAction, setPendingAppAction] = useState<PendingAppAction | null>(null);
+  const [closedMessage, setClosedMessage] = useState<string | null>(null);
   const cloudConfiguredRef = React.useRef(false);
   const lastMutationAtRef = React.useRef(0);
 
@@ -108,14 +82,14 @@ export default function HomePage() {
     }
   }, [themeMode]);
 
-  // Persistent tables list
+  // Persistent tables list (starts empty — shows only user-added data)
   const [tablesList, setTablesList] = useState<string[]>(() => {
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem(TABLES_LIST_STORAGE_KEY);
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
+          if (Array.isArray(parsed)) {
             return parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
           }
         }
@@ -123,11 +97,11 @@ export default function HomePage() {
         console.warn('Failed to load tables list:', e);
       }
     }
-    return DEFAULT_TABLES;
+    return [];
   });
 
-  // Active selected table for ordering ('តុ ១', 'តុ ២', ...)
-  const [activeTable, setActiveTable] = useState<string>('តុ ១');
+  // Active selected table for ordering
+  const [activeTable, setActiveTable] = useState<string>('');
 
   const [foodItems, setFoodItems] = useState<FoodItem[]>(() => {
     if (typeof window !== 'undefined') {
@@ -141,7 +115,7 @@ export default function HomePage() {
         console.warn('Failed to load foods:', e);
       }
     }
-    return INITIAL_FOOD_ITEMS;
+    return [];
   });
 
   // Table-by-table active orders
@@ -159,7 +133,7 @@ export default function HomePage() {
         console.warn('Failed to load table orders:', e);
       }
     }
-    return INITIAL_TABLE_ORDERS;
+    return {};
   });
 
   const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>(() => {
@@ -174,15 +148,12 @@ export default function HomePage() {
         console.warn('Failed to load receipts:', e);
       }
     }
-    return INITIAL_SALES_RECEIPTS;
+    return [];
   });
 
   // Newly completed sale for receipt preview
   const [completedReceipt, setCompletedReceipt] = useState<SaleReceipt | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
-
-  // Confirm reset default foods dialog
-  const [isResetFoodsConfirmOpen, setIsResetFoodsConfirmOpen] = useState(false);
 
   // Apply cloud snapshot safely to state + localStorage mirror
   const applyCloudSnapshot = React.useCallback(
@@ -207,11 +178,14 @@ export default function HomePage() {
         return;
       }
 
-      if (Array.isArray(snapshot.tablesList) && snapshot.tablesList.length > 0) {
+      if (Array.isArray(snapshot.tablesList)) {
         setTablesList(snapshot.tablesList);
         try {
           localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(snapshot.tablesList));
         } catch {}
+        setActiveTable((prev) =>
+          snapshot.tablesList!.includes(prev) ? prev : snapshot.tablesList![0] || ''
+        );
       }
       if (Array.isArray(snapshot.foodItems)) {
         setFoodItems(snapshot.foodItems);
@@ -284,23 +258,35 @@ export default function HomePage() {
     };
   }, [isClient, applyCloudSnapshot]);
 
-  const handleManualSyncPull = async () => {
+  const executePullMirror = async () => {
     setIsSyncing(true);
     setSyncFeedback(null);
     try {
       const snapshot = await fetchCloudState();
       applyCloudSnapshot(snapshot, true);
-      setSyncFeedback(
-        !snapshot.configured
-          ? 'មិនទាន់ភ្ជាប់ Supabase Credentials នៅលើ Server ទេ'
-          : snapshot.status === 'schema_missing'
-          ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ទៅ Run ក្នុង SQL Editor ដើម្បីបង្កើតតារាង។'
-          : snapshot.status === 'auth_error'
-          ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
-          : snapshot.status === 'db_error'
-          ? 'មានបញ្ហាក្នុងការទាក់ទង Supabase។ សូមសាកល្បងម្ដងទៀត។'
-          : 'ទាញទិន្នន័យថ្មីពី Supabase រួចរាល់!'
-      );
+      if (snapshot.configured && (!snapshot.status || snapshot.status === 'connected')) {
+        // Ensure activeTable stays valid after mirroring deleted tables
+        if (
+          Array.isArray(snapshot.tablesList) &&
+          snapshot.tablesList.length > 0 &&
+          !snapshot.tablesList.includes(activeTable)
+        ) {
+          setActiveTable(snapshot.tablesList[0]);
+        }
+        setSyncFeedback(
+          'បានទាញយក និងធ្វើសមកាលកម្ម Supabase → Local រួចរាល់ (គ្មានទិន្នន័យស្ទួន)!'
+        );
+      } else {
+        setSyncFeedback(
+          !snapshot.configured
+            ? 'មិនទាន់ភ្ជាប់ Supabase Credentials នៅលើ Server ទេ'
+            : snapshot.status === 'schema_missing'
+            ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ទៅ Run ក្នុង SQL Editor ដើម្បីបង្កើតតារាង។'
+            : snapshot.status === 'auth_error'
+            ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
+            : 'មានបញ្ហាក្នុងការទាក់ទង Supabase។ សូមសាកល្បងម្ដងទៀត។'
+        );
+      }
     } catch {
       setSyncFeedback('មិនអាចទាញទិន្នន័យពី Cloud បានទេ។ សូមពិនិត្យអ៊ីនធឺណិត។');
     } finally {
@@ -308,26 +294,220 @@ export default function HomePage() {
     }
   };
 
-  const handleManualSyncPush = async () => {
+  const executePushMirror = async (): Promise<{ ok: boolean; summary: string }> => {
     setIsSyncing(true);
     setSyncFeedback(null);
     try {
-      const res = await cloudPushSnapshot({
+      const res = await cloudPushSnapshot(
+        {
+          tablesList,
+          foodItems,
+          ordersByTable,
+          salesReceipts,
+        },
+        'mirror'
+      );
+      if (res.ok) {
+        setLastSyncedAt(res.syncedAt || Date.now());
+        const totalDeleted =
+          (res.deleted?.tables || 0) +
+          (res.deleted?.foods || 0) +
+          (res.deleted?.orders || 0) +
+          (res.deleted?.receipts || 0);
+        const summary =
+          totalDeleted > 0
+            ? `បានរក្សាទុក Local → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបទិន្នន័យចាស់ ${totalDeleted} ជួរ)!`
+            : 'បានរក្សាទុក Local → Supabase រួចរាល់ (គ្មានទិន្នន័យស្ទួន)!';
+        setSyncFeedback(summary);
+        return { ok: true, summary };
+      }
+      const errMsg = res.error || 'បញ្ជូនទិន្នន័យទៅ Supabase មិនជោគជ័យទេ។';
+      setSyncFeedback(errMsg);
+      return { ok: false, summary: errMsg };
+    } catch {
+      const errMsg = 'មានបញ្ហាពេលភ្ជាប់ទៅ Supabase។';
+      setSyncFeedback(errMsg);
+      return { ok: false, summary: errMsg };
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleExportBackup = () => {
+    try {
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(
+        now.getHours()
+      )}${pad(now.getMinutes())}`;
+      const payload = {
+        app: 'chak-mey-pos',
+        version: 1,
+        exportedAt: now.toISOString(),
         tablesList,
         foodItems,
         ordersByTable,
         salesReceipts,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8',
       });
-      if (res.ok) {
-        setLastSyncedAt(res.syncedAt || Date.now());
-        setSyncFeedback('បញ្ជូនទិន្នន័យទាំងអស់ទៅ Supabase រួចរាល់!');
-      } else {
-        setSyncFeedback('បញ្ជូនទិន្នន័យទៅ Cloud មិនជោគជ័យទេ។');
-      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `chak-mey-pos-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupFeedback(`បានទាញយក Backup (${a.download}) រួចរាល់!`);
     } catch {
-      setSyncFeedback('មានបញ្ហាពេលភ្ជាប់ទៅ Supabase។');
-    } finally {
-      setIsSyncing(false);
+      setBackupFeedback('មិនអាចទាញយកឯកសារ Backup បានទេ។');
+    }
+  };
+
+  const handleImportBackupFile = async (file: File) => {
+    setBackupFeedback(null);
+    try {
+      const text = await file.text();
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setBackupFeedback('ឯកសារ Backup មិនត្រឹមត្រូវទេ។');
+        return;
+      }
+
+      if (!Array.isArray(raw.tablesList)) {
+        setBackupFeedback('ឯកសារ Backup មិនមានបញ្ជីតុត្រឹមត្រូវទេ។');
+        return;
+      }
+      const cleanTables = Array.from(
+        new Set(
+          raw.tablesList
+            .map((t) => sanitizeTableName(t))
+            .filter((t): t is string => t !== null)
+        )
+      );
+
+      const foodsRaw = (Array.isArray(raw.foodItems) ? raw.foodItems : [])
+        .map((f) => sanitizeFoodItem(f))
+        .filter((f): f is FoodItem => f !== null);
+      const uniqueFoods = Array.from(new Map(foodsRaw.map((f) => [f.id, f])).values());
+
+      const receiptsRaw = (Array.isArray(raw.salesReceipts) ? raw.salesReceipts : [])
+        .map((r) => sanitizeReceipt(r))
+        .filter((r): r is SaleReceipt => r !== null);
+      const uniqueReceipts = Array.from(new Map(receiptsRaw.map((r) => [r.id, r])).values());
+
+      const cleanOrders: Record<string, OrderItem[]> = {};
+      if (raw.ordersByTable && typeof raw.ordersByTable === 'object' && !Array.isArray(raw.ordersByTable)) {
+        Object.entries(raw.ordersByTable as Record<string, unknown>).forEach(([tbl, items]) => {
+          const cleanName = sanitizeTableName(tbl);
+          if (cleanName) {
+            cleanOrders[cleanName] = sanitizeOrderItems(items);
+          }
+        });
+      }
+
+      setPendingAppAction({
+        type: 'restore-backup',
+        backup: {
+          tablesList: cleanTables,
+          foodItems: uniqueFoods,
+          ordersByTable: cleanOrders,
+          salesReceipts: uniqueReceipts,
+          exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : undefined,
+        },
+      });
+    } catch {
+      setBackupFeedback('មិនអាចអានឯកសារ Backup (.json) បានទេ។ សូមជ្រើសរើសឯកសារត្រឹមត្រូវ។');
+    }
+  };
+
+  const handleRestoreBackup = async (backup: BackupPayload, nowTs: number) => {
+    saveTablesList(backup.tablesList);
+    handleUpdateFoodItems(backup.foodItems);
+    setOrdersByTable(backup.ordersByTable);
+    setSalesReceipts(backup.salesReceipts);
+    try {
+      localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(backup.ordersByTable));
+      localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(backup.salesReceipts));
+    } catch {}
+    if (!backup.tablesList.includes(activeTable)) {
+      setActiveTable(backup.tablesList[0] || '');
+    }
+    lastMutationAtRef.current = nowTs;
+
+    if (cloudConfiguredRef.current) {
+      setIsSyncing(true);
+      try {
+        const res = await cloudPushSnapshot(
+          {
+            tablesList: backup.tablesList,
+            foodItems: backup.foodItems,
+            ordersByTable: backup.ordersByTable,
+            salesReceipts: backup.salesReceipts,
+          },
+          'mirror'
+        );
+        if (res.ok) {
+          setLastSyncedAt(res.syncedAt || nowTs);
+          setBackupFeedback('បានស្ដារ Backup និងធ្វើសមកាលកម្មទៅ Supabase រួចរាល់!');
+        } else {
+          setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់ (បញ្ជូនទៅ Supabase មិនជោគជ័យ)។');
+        }
+      } catch {
+        setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់ (គ្មានអ៊ីនធឺណិត)។');
+      } finally {
+        setIsSyncing(false);
+      }
+    } else {
+      setBackupFeedback('បានស្ដារ Backup ក្នុងឧបករណ៍រួចរាល់!');
+    }
+  };
+
+  const handleConfirmedAppAction = async (nowTs: number) => {
+    if (!pendingAppAction) return;
+    const action = pendingAppAction;
+    setPendingAppAction(null);
+
+    if (action.type === 'push-mirror') {
+      await executePushMirror();
+      return;
+    }
+
+    if (action.type === 'pull-mirror') {
+      await executePullMirror();
+      return;
+    }
+
+    if (action.type === 'restore-backup') {
+      await handleRestoreBackup(action.backup, nowTs);
+      return;
+    }
+
+    if (action.type === 'close-app') {
+      // Save latest localStorage mirror first
+      try {
+        localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(tablesList));
+        localStorage.setItem(FOOD_STORAGE_KEY, JSON.stringify(foodItems));
+        localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(ordersByTable));
+        localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(salesReceipts));
+      } catch {}
+
+      let msg = 'ទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។ អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។';
+      if (cloudConfiguredRef.current) {
+        const result = await executePushMirror();
+        msg = result.ok
+          ? 'ទិន្នន័យទាំងអស់ត្រូវបានរក្សាទុកទៅ Supabase (គ្មានស្ទួន, លុប/អាប់ដេតតាម ID) រួចរាល់! អ្នកអាចបិទកម្មវិធីបានដោយសុវត្ថិភាព។'
+          : 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ ប៉ុន្តែទិន្នន័យត្រូវបានរក្សាទុកក្នុងឧបករណ៍រួចរាល់។';
+      }
+      setIsSettingsOpen(false);
+      setClosedMessage(msg);
+      try {
+        window.close();
+      } catch {
+        // Browser may block script-initiated tab closing; overlay confirms safe exit
+      }
     }
   };
 
@@ -358,7 +538,6 @@ export default function HomePage() {
   };
 
   const handleDeleteTable = (tableName: string) => {
-    if (tablesList.length <= 1) return;
     const nextTables = tablesList.filter((t) => t !== tableName);
     saveTablesList(nextTables);
 
@@ -371,8 +550,8 @@ export default function HomePage() {
       return next;
     });
 
-    if (activeTable === tableName && nextTables.length > 0) {
-      setActiveTable(nextTables[0]);
+    if (activeTable === tableName) {
+      setActiveTable(nextTables[0] || '');
     }
     lastMutationAtRef.current = Date.now();
     if (cloudConfiguredRef.current) {
@@ -426,10 +605,6 @@ export default function HomePage() {
     if (cloudConfiguredRef.current) {
       void cloudDeleteFood(id);
     }
-  };
-
-  const handleResetDefaultFoods = () => {
-    setIsResetFoodsConfirmOpen(true);
   };
 
   // Update order items for a specific table
@@ -529,13 +704,14 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen flex flex-col font-['Kantumruy_Pro',sans-serif]">
-      {/* Top Header with 4-Theme Segmented Switcher & Gear Menu */}
+      {/* Top Header with 4-Theme Segmented Switcher, Close App & Gear Menu */}
       <Navbar
         currentView={currentView}
         activeTable={activeTable}
         themeMode={themeMode}
         onChangeTheme={setThemeMode}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        onRequestCloseApp={() => setPendingAppAction({ type: 'close-app' })}
       />
 
       {/* Main View Area (with padding-bottom for BottomNav) */}
@@ -561,7 +737,6 @@ export default function HomePage() {
             onAddFood={handleAddFood}
             onUpdateFood={handleUpdateFood}
             onDeleteFood={handleDeleteFood}
-            onResetDefaultFoods={handleResetDefaultFoods}
           />
         )}
 
@@ -579,7 +754,7 @@ export default function HomePage() {
         occupiedTableCount={occupiedTableCount}
       />
 
-      {/* Settings Modal (4-Theme Gallery & Cloud Sync) */}
+      {/* Settings Modal (4-Theme Gallery, Backup & Cloud Sync) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
@@ -588,8 +763,11 @@ export default function HomePage() {
         cloudStatus={cloudStatus}
         isSyncing={isSyncing}
         lastSyncedAt={lastSyncedAt}
-        onSyncPull={handleManualSyncPull}
-        onSyncPush={handleManualSyncPush}
+        onSyncPull={() => setPendingAppAction({ type: 'pull-mirror' })}
+        onSyncPush={() => setPendingAppAction({ type: 'push-mirror' })}
+        onExportBackup={handleExportBackup}
+        onImportBackupFile={handleImportBackupFile}
+        backupFeedback={backupFeedback}
         syncFeedback={syncFeedback}
       />
 
@@ -600,25 +778,97 @@ export default function HomePage() {
         onClose={() => setIsReceiptModalOpen(false)}
       />
 
-      {/* Reset Default Foods Confirm Dialog */}
+      {/* App Close / Supabase Mirror Sync / Backup Restore Confirm Dialog */}
       <ConfirmDialog
-        isOpen={isResetFoodsConfirmOpen}
-        title="បញ្ជាក់ការកំណត់មុខម្ហូបដើម"
-        message="តើលោកអ្នកពិតជាចង់កំណត់មុខម្ហូបដើមឡើងវិញមែនទេ?"
-        warningText="មុខម្ហូបដែលអ្នកបានបន្ថែម ឬកែប្រែដោយខ្លួនឯងនឹងត្រូវជំនួសដោយបញ្ជីគំរូដើម។"
-        confirmLabel="កំណត់ឡើងវិញ"
+        isOpen={Boolean(pendingAppAction)}
+        title={
+          pendingAppAction?.type === 'close-app'
+            ? 'បញ្ជាក់ការបិទកម្មវិធី'
+            : pendingAppAction?.type === 'push-mirror'
+            ? 'បញ្ជាក់ Local → Supabase'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'បញ្ជាក់ Supabase → Local'
+            : 'បញ្ជាក់ការស្ដារ Backup'
+        }
+        message={
+          pendingAppAction?.type === 'close-app'
+            ? 'តើលោកអ្នកពិតជាចង់បិទកម្មវិធី ហើយរក្សាទុកទិន្នន័យចុងក្រោយទៅ Supabase មែនទេ?'
+            : pendingAppAction?.type === 'push-mirror'
+            ? 'តើលោកអ្នកចង់រក្សាទុកទិន្នន័យពីឧបករណ៍នេះ (Local) ទៅ Supabase មែនទេ?'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'តើលោកអ្នកចង់ទាញយកទិន្នន័យពី Supabase មកជំនួសទិន្នន័យក្នុងឧបករណ៍នេះ (Local) មែនទេ?'
+            : pendingAppAction?.type === 'restore-backup'
+            ? `រកឃើញ៖ តុ ${pendingAppAction.backup.tablesList.length}, មុខម្ហូប ${pendingAppAction.backup.foodItems.length}, វិក្កយបត្រ ${pendingAppAction.backup.salesReceipts.length}។ តើលោកអ្នកចង់ស្ដារទិន្នន័យនេះមែនទេ?`
+            : ''
+        }
+        warningText={
+          pendingAppAction?.type === 'close-app' || pendingAppAction?.type === 'push-mirror'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលបានលុបនៅ Local នឹងត្រូវលុបចេញពី Supabase ដូចគ្នា។'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'មិនស្ទួនទិន្នន័យ៖ ទិន្នន័យក្នុង Local នឹងត្រូវអាប់ដេត និងលុបឲ្យដូច Supabase ទាំងស្រុង។'
+            : 'ទិន្នន័យបច្ចុប្បន្នក្នុងឧបករណ៍ (និង Supabase បើបានភ្ជាប់) នឹងត្រូវជំនួសដោយឯកសារ Backup នេះ។'
+        }
+        confirmLabel={
+          pendingAppAction?.type === 'close-app'
+            ? 'រក្សាទុក & បិទកម្មវិធី'
+            : pendingAppAction?.type === 'push-mirror'
+            ? 'យល់ព្រម រក្សាទុកទៅ Cloud'
+            : pendingAppAction?.type === 'pull-mirror'
+            ? 'យល់ព្រម ទាញយកមក Local'
+            : 'យល់ព្រម ស្ដារទិន្នន័យ'
+        }
         cancelLabel="បោះបង់"
-        variant="warning"
-        onConfirm={() => {
-          handleUpdateFoodItems(INITIAL_FOOD_ITEMS);
-          lastMutationAtRef.current = Date.now();
-          if (cloudConfiguredRef.current) {
-            void cloudReplaceFoods(INITIAL_FOOD_ITEMS);
-          }
-          setIsResetFoodsConfirmOpen(false);
-        }}
-        onCancel={() => setIsResetFoodsConfirmOpen(false)}
+        variant={pendingAppAction?.type === 'close-app' ? 'danger' : 'warning'}
+        onConfirm={() => void handleConfirmedAppAction(Date.now())}
+        onCancel={() => setPendingAppAction(null)}
       />
+
+      {/* Safe Exit Saved Overlay (when browser blocks window.close()) */}
+      {closedMessage && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 backdrop-blur-md"
+          style={{ backgroundColor: 'var(--t-modal-backdrop)' }}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border p-6 shadow-2xl text-center space-y-4 theme-card"
+            style={{
+              backgroundColor: 'var(--t-surface-card)',
+              borderColor: 'var(--t-border-card)',
+            }}
+          >
+            <div
+              className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center border"
+              style={{
+                backgroundColor: 'var(--t-emerald-soft)',
+                borderColor: 'var(--t-emerald-border)',
+                color: 'var(--t-emerald-text)',
+              }}
+            >
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                បានរក្សាទុករួចរាល់!
+              </h3>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
+                {closedMessage}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setClosedMessage(null)}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold theme-cta"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>បើកកម្មវិធីបន្ត</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

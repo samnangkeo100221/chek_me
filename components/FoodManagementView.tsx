@@ -16,7 +16,6 @@ import {
   X,
   TrendingUp,
   Image as ImageIcon,
-  RotateCcw,
   Sparkles,
 } from 'lucide-react';
 
@@ -25,7 +24,6 @@ interface FoodManagementViewProps {
   onAddFood: (food: FoodItem) => void;
   onUpdateFood: (food: FoodItem) => void;
   onDeleteFood: (id: string) => void;
-  onResetDefaultFoods: () => void;
   isAddModalOpenInitially?: boolean;
 }
 
@@ -34,7 +32,6 @@ export default function FoodManagementView({
   onAddFood,
   onUpdateFood,
   onDeleteFood,
-  onResetDefaultFoods,
   isAddModalOpenInitially = false,
 }: FoodManagementViewProps) {
   // Modal state
@@ -196,15 +193,6 @@ export default function FoodManagementView({
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={onResetDefaultFoods}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-700 hover:bg-neutral-800 text-xs text-neutral-300 hover:text-neutral-100 transition-colors whitespace-nowrap"
-            title="កំណត់បញ្ជីមុខម្ហូបគំរូឡើងវិញ"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">កំណត់ឡើងវិញ</span>
-          </button>
-
           <button
             onClick={handleOpenAdd}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-neutral-950 font-bold text-xs sm:text-sm transition-colors shadow-md shadow-amber-500/20 whitespace-nowrap"

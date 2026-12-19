@@ -3,12 +3,9 @@ import {
   getSupabaseServerClient,
   mapDbFoodToDomain,
   mapDbReceiptToDomain,
-  mapDomainFoodToDb,
-  mapDomainReceiptToDb,
   type DbFoodRow,
   type DbReceiptRow,
 } from '@/lib/supabase-server';
-import { DEFAULT_TABLES, INITIAL_FOOD_ITEMS, INITIAL_SALES_RECEIPTS } from '@/lib/data';
 import type { OrderItem } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -107,9 +104,9 @@ export async function GET() {
       );
     }
 
-    let tablesList = (tablesRes.data || []).map((r) => r.name);
-    let foodItems = ((foodsRes.data as DbFoodRow[] | null) || []).map(mapDbFoodToDomain);
-    let salesReceipts = ((receiptsRes.data as DbReceiptRow[] | null) || []).map(
+    const tablesList = (tablesRes.data || []).map((r) => r.name);
+    const foodItems = ((foodsRes.data as DbFoodRow[] | null) || []).map(mapDbFoodToDomain);
+    const salesReceipts = ((receiptsRes.data as DbReceiptRow[] | null) || []).map(
       mapDbReceiptToDomain
     );
     const ordersByTable: Record<string, OrderItem[]> = {};
@@ -119,23 +116,6 @@ export async function GET() {
         ordersByTable[row.table_name] = Array.isArray(row.items) ? (row.items as OrderItem[]) : [];
       }
     });
-
-    // Auto-seed default restaurant menu and tables ONLY on a brand-new empty database
-    if (tablesList.length === 0 && foodItems.length === 0 && salesReceipts.length === 0) {
-      const tableRows = DEFAULT_TABLES.map((name, idx) => ({ name, sort_order: idx }));
-      const foodRows = INITIAL_FOOD_ITEMS.map(mapDomainFoodToDb);
-      const receiptRows = INITIAL_SALES_RECEIPTS.map(mapDomainReceiptToDb);
-
-      await Promise.all([
-        supabase.from('pos_tables').upsert(tableRows, { onConflict: 'name' }),
-        supabase.from('pos_foods').upsert(foodRows, { onConflict: 'id' }),
-        supabase.from('pos_receipts').upsert(receiptRows, { onConflict: 'id' }),
-      ]);
-
-      tablesList = DEFAULT_TABLES;
-      foodItems = INITIAL_FOOD_ITEMS;
-      salesReceipts = INITIAL_SALES_RECEIPTS;
-    }
 
     return NextResponse.json(
       {

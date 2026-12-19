@@ -9,6 +9,9 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  DatabaseBackup,
+  Download,
+  FolderUp,
   Moon,
   Palette,
   RefreshCw,
@@ -75,6 +78,9 @@ interface SettingsModalProps {
   lastSyncedAt?: number | null;
   onSyncPull?: () => void;
   onSyncPush?: () => void;
+  onExportBackup?: () => void;
+  onImportBackupFile?: (file: File) => void;
+  backupFeedback?: string | null;
   syncFeedback?: string | null;
 }
 
@@ -101,9 +107,13 @@ export default function SettingsModal({
   lastSyncedAt = null,
   onSyncPull,
   onSyncPush,
+  onExportBackup,
+  onImportBackupFile,
+  backupFeedback = null,
   syncFeedback = null,
 }: SettingsModalProps) {
   const [copiedSql, setCopiedSql] = React.useState(false);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
@@ -115,6 +125,14 @@ export default function SettingsModal({
     } catch {
       setCopiedSql(false);
     }
+  };
+
+  const handleBackupFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file && onImportBackupFile) {
+      onImportBackupFile(file);
+    }
+    e.target.value = '';
   };
 
   return (
@@ -251,7 +269,7 @@ export default function SettingsModal({
                   }}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>ទាញទិន្នន័យ</span>
+                  <span>ទាញយក Supabase → Local</span>
                 </button>
               )}
               {onSyncPush && cloudStatus === 'connected' && (
@@ -262,11 +280,15 @@ export default function SettingsModal({
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all disabled:opacity-60"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
-                  <span>បញ្ជូនទៅ Cloud</span>
+                  <span>រក្សាទុក Local → Supabase</span>
                 </button>
               )}
             </div>
           </div>
+
+          <p className="text-[11px]" style={{ color: 'var(--t-text-muted)' }}>
+            * គ្មានទិន្នន័យស្ទួន៖ ទិន្នន័យដែលមាន ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលលុបនឹងត្រូវលុបដូចគ្នា (សួរបញ្ជាក់ជានិច្ច)។
+          </p>
 
           {syncFeedback && (
             <div
@@ -278,6 +300,88 @@ export default function SettingsModal({
               }}
             >
               {syncFeedback}
+            </div>
+          )}
+        </div>
+
+        {/* Backup & Restore Section */}
+        <div
+          className="rounded-2xl border p-3.5 space-y-2.5"
+          style={{
+            backgroundColor: 'var(--t-surface-nested)',
+            borderColor: 'var(--t-border-strong)',
+          }}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                style={{
+                  backgroundColor: 'var(--t-accent-soft)',
+                  borderColor: 'var(--t-accent-soft-border)',
+                  color: 'var(--t-accent)',
+                }}
+              >
+                <DatabaseBackup className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-sm font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                  បម្រុងទុក និងស្ដារទិន្នន័យ (Backup & Restore)
+                </div>
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
+                  ទាញយកឯកសារ .json រក្សាទុកក្នុងទូរស័ព្ទ/កុំព្យូទ័រ ឬស្ដារទិន្នន័យឡើងវិញបានគ្រប់ពេល
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+              {onExportBackup && (
+                <button
+                  type="button"
+                  onClick={onExportBackup}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all"
+                  style={{
+                    backgroundColor: 'var(--t-surface-elevated)',
+                    borderColor: 'var(--t-border-strong)',
+                    color: 'var(--t-text-primary)',
+                  }}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>ទាញយក Backup</span>
+                </button>
+              )}
+              {onImportBackupFile && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleBackupFileSelected}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all"
+                  >
+                    <FolderUp className="w-3.5 h-3.5" />
+                    <span>ស្ដារ Backup</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {backupFeedback && (
+            <div
+              className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--t-emerald-soft)',
+                borderColor: 'var(--t-emerald-border)',
+                color: 'var(--t-emerald-text)',
+              }}
+            >
+              {backupFeedback}
             </div>
           )}
         </div>

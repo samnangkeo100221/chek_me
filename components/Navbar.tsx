@@ -5,7 +5,7 @@ import { ThemeMode, ViewMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import { getThemeIcon } from './SettingsModal';
 import PWAInstallButton from './PWAInstallButton';
-import { Check, PlusCircle, Settings, Store, Palette } from 'lucide-react';
+import { Check, PlusCircle, Power, Settings, Store, Palette } from 'lucide-react';
 
 interface NavbarProps {
   currentView: ViewMode;
@@ -13,6 +13,7 @@ interface NavbarProps {
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
   onOpenSettings: () => void;
+  onRequestCloseApp?: () => void;
   onOpenNewFoodModal?: () => void;
 }
 
@@ -22,6 +23,7 @@ export default function Navbar({
   themeMode,
   onChangeTheme,
   onOpenSettings,
+  onRequestCloseApp,
   onOpenNewFoodModal,
 }: NavbarProps) {
   const [isGearOpen, setIsGearOpen] = useState(false);
@@ -80,7 +82,7 @@ export default function Navbar({
                   color: 'var(--t-accent)',
                 }}
               >
-                {activeTable || 'តុ ១'}
+                {activeTable || 'មិនទាន់មានតុ'}
               </span>
             </div>
           ) : (
@@ -157,6 +159,24 @@ export default function Navbar({
 
           {/* Direct 1-tap PWA install button when supported */}
           <PWAInstallButton variant="header" />
+
+          {/* Close App & Save to Cloud Button */}
+          {onRequestCloseApp && (
+            <button
+              type="button"
+              onClick={onRequestCloseApp}
+              className="w-9 h-9 rounded-xl border flex items-center justify-center transition-all hover:brightness-110"
+              style={{
+                backgroundColor: 'var(--t-rose-soft)',
+                borderColor: 'var(--t-rose-border)',
+                color: 'var(--t-rose-text)',
+              }}
+              title="បិទកម្មវិធី & រក្សាទុកទិន្នន័យ"
+              aria-label="បិទកម្មវិធី"
+            >
+              <Power className="w-4 h-4" />
+            </button>
+          )}
 
           {/* Gear Menu Dropdown */}
           <div className="relative" ref={gearRef}>
@@ -243,6 +263,24 @@ export default function Navbar({
                     <Settings className="w-3.5 h-3.5" />
                     <span>បើកផ្ទាំងការកំណត់លម្អិត</span>
                   </button>
+                  {onRequestCloseApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGearOpen(false);
+                        onRequestCloseApp();
+                      }}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all hover:brightness-105"
+                      style={{
+                        backgroundColor: 'var(--t-rose-soft)',
+                        borderColor: 'var(--t-rose-border)',
+                        color: 'var(--t-rose-text)',
+                      }}
+                    >
+                      <Power className="w-3.5 h-3.5" />
+                      <span>បិទកម្មវិធី & រក្សាទុក</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

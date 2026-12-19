@@ -140,20 +140,36 @@ export async function cloudSaveReceipt(receipt: SaleReceipt): Promise<boolean> {
   }
 }
 
-export async function cloudPushSnapshot(payload: {
-  tablesList: string[];
-  foodItems: FoodItem[];
-  ordersByTable: Record<string, OrderItem[]>;
-  salesReceipts: SaleReceipt[];
-}): Promise<{ ok: boolean; syncedAt?: number }> {
+export interface SyncPushResult {
+  ok: boolean;
+  syncedAt?: number;
+  counts?: { tables: number; foods: number; orders: number; receipts: number };
+  deleted?: { tables: number; foods: number; orders: number; receipts: number };
+  error?: string;
+}
+
+export async function cloudPushSnapshot(
+  payload: {
+    tablesList: string[];
+    foodItems: FoodItem[];
+    ordersByTable: Record<string, OrderItem[]>;
+    salesReceipts: SaleReceipt[];
+  },
+  mode: 'mirror' | 'merge' = 'mirror'
+): Promise<SyncPushResult> {
   const res = await fetch('/api/pos/sync', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, mode }),
   });
+  const data = (await res.json().catch(() => ({}))) as SyncPushResult;
   if (!res.ok) {
-    return { ok: false };
+    return { ok: false, error: data.error };
   }
-  const data = (await res.json()) as { ok?: boolean; syncedAt?: number };
-  return { ok: Boolean(data.ok), syncedAt: data.syncedAt };
+  return {
+    ok: Boolean(data.ok),
+    syncedAt: data.syncedAt,
+    counts: data.counts,
+    deleted: data.deleted,
+  };
 }
