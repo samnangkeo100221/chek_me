@@ -3,6 +3,7 @@
 import React from 'react';
 import { ThemeMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
+import PWAInstallButton from './PWAInstallButton';
 import { Check, Moon, Palette, Snowflake, Sparkles, Sun, X } from 'lucide-react';
 
 interface SettingsModalProps {
@@ -80,6 +81,9 @@ export default function SettingsModal({
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {/* Install App (PWA) Section */}
+        <PWAInstallButton variant="card" />
 
         {/* 4 Theme Cards Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

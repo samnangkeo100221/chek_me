@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { ThemeMode, ViewMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import { getThemeIcon } from './SettingsModal';
+import PWAInstallButton from './PWAInstallButton';
 import { Check, PlusCircle, Settings, Store, Palette } from 'lucide-react';
 
 interface NavbarProps {
@@ -154,6 +155,9 @@ export default function Navbar({
             </div>
           )}
 
+          {/* Direct 1-tap PWA install button when supported */}
+          <PWAInstallButton variant="header" />
+
           {/* Gear Menu Dropdown */}
           <div className="relative" ref={gearRef}>
             <button
@@ -221,9 +225,13 @@ export default function Navbar({
                   })}
                 </div>
                 <div
-                  className="mt-1.5 pt-1.5 border-t"
+                  className="mt-1.5 pt-1.5 border-t space-y-1.5"
                   style={{ borderColor: 'var(--t-border)' }}
                 >
+                  <PWAInstallButton
+                    variant="menu"
+                    onActionComplete={() => setIsGearOpen(false)}
+                  />
                   <button
                     type="button"
                     onClick={() => {
