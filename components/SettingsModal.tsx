@@ -4,13 +4,78 @@ import React from 'react';
 import { ThemeMode } from '@/lib/types';
 import { THEME_LIST } from '@/lib/theme';
 import PWAInstallButton from './PWAInstallButton';
-import { Check, Moon, Palette, Snowflake, Sparkles, Sun, X } from 'lucide-react';
+import {
+  Check,
+  Cloud,
+  CloudOff,
+  Copy,
+  Moon,
+  Palette,
+  RefreshCw,
+  Snowflake,
+  Sparkles,
+  Sun,
+  UploadCloud,
+  X,
+} from 'lucide-react';
+import type { CloudSyncStatus } from '@/lib/pos-api';
+
+const SUPABASE_SCHEMA_SQL = `create table if not exists public.pos_tables (
+  name text primary key,
+  sort_order integer not null default 0,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.pos_foods (
+  id text primary key,
+  name text not null,
+  category text not null default 'ផ្សេងៗ',
+  initial_letter text not null default '',
+  image text not null default '',
+  cost_price numeric(12, 2) not null default 0 check (cost_price >= 0),
+  selling_price numeric(12, 2) not null default 0 check (selling_price >= 0),
+  available boolean not null default true,
+  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.pos_table_orders (
+  table_name text primary key,
+  items jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+create table if not exists public.pos_receipts (
+  id text primary key,
+  invoice_no text not null,
+  "timestamp" bigint not null,
+  table_no text not null,
+  items jsonb not null default '[]'::jsonb,
+  total_amount numeric(14, 2) not null default 0 check (total_amount >= 0),
+  total_cost numeric(14, 2) not null default 0 check (total_cost >= 0),
+  total_profit numeric(14, 2) not null default 0,
+  cash_received numeric(14, 2) not null default 0 check (cash_received >= 0),
+  change_amount numeric(14, 2) not null default 0 check (change_amount >= 0),
+  payment_method text not null default 'cash' check (payment_method in ('cash', 'khqr', 'card')),
+  notes text,
+  created_at timestamptz not null default now()
+);
+create index if not exists idx_pos_receipts_timestamp on public.pos_receipts ("timestamp" desc);
+create index if not exists idx_pos_foods_created_at on public.pos_foods (created_at desc);
+create index if not exists idx_pos_tables_sort_order on public.pos_tables (sort_order asc, created_at asc);
+alter table public.pos_tables enable row level security;
+alter table public.pos_foods enable row level security;
+alter table public.pos_table_orders enable row level security;
+alter table public.pos_receipts enable row level security;`;
 
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
   themeMode: ThemeMode;
   onChangeTheme: (mode: ThemeMode) => void;
+  cloudStatus?: CloudSyncStatus;
+  isSyncing?: boolean;
+  lastSyncedAt?: number | null;
+  onSyncPull?: () => void;
+  onSyncPush?: () => void;
+  syncFeedback?: string | null;
 }
 
 export function getThemeIcon(mode: ThemeMode, className = 'w-4 h-4') {
@@ -31,8 +96,26 @@ export default function SettingsModal({
   onClose,
   themeMode,
   onChangeTheme,
+  cloudStatus = 'checking',
+  isSyncing = false,
+  lastSyncedAt = null,
+  onSyncPull,
+  onSyncPush,
+  syncFeedback = null,
 }: SettingsModalProps) {
+  const [copiedSql, setCopiedSql] = React.useState(false);
+
   if (!isOpen) return null;
+
+  const handleCopySql = async () => {
+    try {
+      await navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
+      setCopiedSql(true);
+      window.setTimeout(() => setCopiedSql(false), 2500);
+    } catch {
+      setCopiedSql(false);
+    }
+  };
 
   return (
     <div
@@ -84,6 +167,120 @@ export default function SettingsModal({
 
         {/* Install App (PWA) Section */}
         <PWAInstallButton variant="card" />
+
+        {/* Cloud Sync (Multi-device Supabase) Section */}
+        <div
+          className="rounded-2xl border p-3.5 space-y-2.5"
+          style={{
+            backgroundColor: 'var(--t-surface-nested)',
+            borderColor: 'var(--t-border-strong)',
+          }}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2.5">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border"
+                style={
+                  cloudStatus === 'connected'
+                    ? {
+                        backgroundColor: 'var(--t-emerald-soft)',
+                        borderColor: 'var(--t-emerald-border)',
+                        color: 'var(--t-emerald-text)',
+                      }
+                    : {
+                        backgroundColor: 'var(--t-amber-soft)',
+                        borderColor: 'var(--t-amber-border)',
+                        color: 'var(--t-amber-text)',
+                      }
+                }
+              >
+                {cloudStatus === 'connected' ? (
+                  <Cloud className="w-4 h-4" />
+                ) : (
+                  <CloudOff className="w-4 h-4" />
+                )}
+              </div>
+              <div>
+                <div className="text-sm font-bold" style={{ color: 'var(--t-text-primary)' }}>
+                  ទិន្នន័យអនឡាញ (Supabase Cloud Sync)
+                </div>
+                <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
+                  {cloudStatus === 'connected'
+                    ? `ភ្ជាប់រួចរាល់ — ធ្វើសមកាលកម្មស្វ័យប្រវត្តិលើគ្រប់ឧបករណ៍${
+                        lastSyncedAt
+                          ? ` (${new Date(lastSyncedAt).toLocaleTimeString('km-KH', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })})`
+                          : ''
+                      }`
+                    : cloudStatus === 'checking'
+                    ? 'កំពុងពិនិត្យការភ្ជាប់...'
+                    : cloudStatus === 'schema_missing'
+                    ? 'ភ្ជាប់ Supabase បានហើយ! នៅខ្វះតែបង្កើតតារាង — ចុច «ចម្លង SQL» ទៅ Run ក្នុង Supabase SQL Editor។'
+                    : cloudStatus === 'auth_error'
+                    ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
+                    : cloudStatus === 'db_error'
+                    ? 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ។ កំពុងប្រើទិន្នន័យក្នុងឧបករណ៍។'
+                    : 'កំពុងរក្សាទុកក្នុងឧបករណ៍នេះ (មិនទាន់ដាក់ SUPABASE_URL / KEY)'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+              {cloudStatus === 'schema_missing' && (
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all"
+                >
+                  {copiedSql ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedSql ? 'បានចម្លង SQL!' : 'ចម្លង SQL'}</span>
+                </button>
+              )}
+              {onSyncPull && (
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={onSyncPull}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--t-surface-elevated)',
+                    borderColor: 'var(--t-border-strong)',
+                    color: 'var(--t-text-primary)',
+                  }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                  <span>ទាញទិន្នន័យ</span>
+                </button>
+              )}
+              {onSyncPush && cloudStatus === 'connected' && (
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={onSyncPush}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all disabled:opacity-60"
+                >
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>បញ្ជូនទៅ Cloud</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {syncFeedback && (
+            <div
+              className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--t-accent-soft)',
+                borderColor: 'var(--t-accent-soft-border)',
+                color: 'var(--t-accent)',
+              }}
+            >
+              {syncFeedback}
+            </div>
+          )}
+        </div>
 
         {/* 4 Theme Cards Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

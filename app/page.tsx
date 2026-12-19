@@ -12,6 +12,19 @@ import ReportsView from '@/components/ReportsView';
 import ReceiptModal from '@/components/ReceiptModal';
 import SettingsModal from '@/components/SettingsModal';
 import ConfirmDialog from '@/components/ConfirmDialog';
+import {
+  cloudAddTable,
+  cloudDeleteFood,
+  cloudDeleteTable,
+  cloudPushSnapshot,
+  cloudReplaceFoods,
+  cloudSaveFood,
+  cloudSaveReceipt,
+  cloudSaveTableOrder,
+  cloudTransferOrder,
+  fetchCloudState,
+  type CloudSyncStatus,
+} from '@/lib/pos-api';
 
 const FOOD_STORAGE_KEY = 'chak_mey_pos_foods_v2';
 const RECEIPT_STORAGE_KEY = 'chak_mey_pos_receipts_v2';
@@ -76,6 +89,14 @@ export default function HomePage() {
   // 4-Theme State persisted in localStorage
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => getSavedThemeMode());
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+
+  // Supabase Cloud Sync state
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('checking');
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<string | null>(null);
+  const cloudConfiguredRef = React.useRef(false);
+  const lastMutationAtRef = React.useRef(0);
 
   // Sync theme root classes on <html> whenever themeMode changes
   useEffect(() => {
@@ -163,6 +184,153 @@ export default function HomePage() {
   // Confirm reset default foods dialog
   const [isResetFoodsConfirmOpen, setIsResetFoodsConfirmOpen] = useState(false);
 
+  // Apply cloud snapshot safely to state + localStorage mirror
+  const applyCloudSnapshot = React.useCallback(
+    (snapshot: Awaited<ReturnType<typeof fetchCloudState>>, ignoreStaleCheck = false) => {
+      if (!snapshot.configured) {
+        cloudConfiguredRef.current = false;
+        setCloudStatus('local');
+        return;
+      }
+
+      if (snapshot.status && snapshot.status !== 'connected') {
+        cloudConfiguredRef.current = false;
+        setCloudStatus(snapshot.status);
+        return;
+      }
+
+      cloudConfiguredRef.current = true;
+      setCloudStatus('connected');
+
+      // Avoid overwriting brand-new optimistic edits while their POST/PUT is in flight
+      if (!ignoreStaleCheck && Date.now() - lastMutationAtRef.current < 2500) {
+        return;
+      }
+
+      if (Array.isArray(snapshot.tablesList) && snapshot.tablesList.length > 0) {
+        setTablesList(snapshot.tablesList);
+        try {
+          localStorage.setItem(TABLES_LIST_STORAGE_KEY, JSON.stringify(snapshot.tablesList));
+        } catch {}
+      }
+      if (Array.isArray(snapshot.foodItems)) {
+        setFoodItems(snapshot.foodItems);
+        try {
+          localStorage.setItem(FOOD_STORAGE_KEY, JSON.stringify(snapshot.foodItems));
+        } catch {}
+      }
+      if (snapshot.ordersByTable && typeof snapshot.ordersByTable === 'object') {
+        setOrdersByTable(snapshot.ordersByTable);
+        try {
+          localStorage.setItem(TABLE_ORDERS_STORAGE_KEY, JSON.stringify(snapshot.ordersByTable));
+        } catch {}
+      }
+      if (Array.isArray(snapshot.salesReceipts)) {
+        setSalesReceipts(snapshot.salesReceipts);
+        try {
+          localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(snapshot.salesReceipts));
+        } catch {}
+      }
+      setLastSyncedAt(snapshot.syncedAt || Date.now());
+    },
+    []
+  );
+
+  // Initial Supabase load + lightweight visibility-aware polling (6s) for multi-device sync
+  useEffect(() => {
+    if (!isClient) return;
+    let cancelled = false;
+
+    const pull = async (force = false) => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (!force && typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
+      try {
+        const snapshot = await fetchCloudState();
+        if (!cancelled) applyCloudSnapshot(snapshot, force);
+      } catch {
+        if (!cancelled && cloudConfiguredRef.current === false) {
+          setCloudStatus('local');
+        }
+      }
+    };
+
+    void pull(true);
+
+    const intervalId = window.setInterval(() => {
+      if (cloudConfiguredRef.current) {
+        void pull(false);
+      }
+    }, 6000);
+
+    const handleFocus = () => {
+      if (cloudConfiguredRef.current) {
+        void pull(false);
+      }
+    };
+    const handleOnline = () => {
+      void pull(true);
+    };
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isClient, applyCloudSnapshot]);
+
+  const handleManualSyncPull = async () => {
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const snapshot = await fetchCloudState();
+      applyCloudSnapshot(snapshot, true);
+      setSyncFeedback(
+        !snapshot.configured
+          ? 'មិនទាន់ភ្ជាប់ Supabase Credentials នៅលើ Server ទេ'
+          : snapshot.status === 'schema_missing'
+          ? 'ភ្ជាប់ Supabase បានហើយ! សូមចម្លង SQL ទៅ Run ក្នុង SQL Editor ដើម្បីបង្កើតតារាង។'
+          : snapshot.status === 'auth_error'
+          ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
+          : snapshot.status === 'db_error'
+          ? 'មានបញ្ហាក្នុងការទាក់ទង Supabase។ សូមសាកល្បងម្ដងទៀត។'
+          : 'ទាញទិន្នន័យថ្មីពី Supabase រួចរាល់!'
+      );
+    } catch {
+      setSyncFeedback('មិនអាចទាញទិន្នន័យពី Cloud បានទេ។ សូមពិនិត្យអ៊ីនធឺណិត។');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handleManualSyncPush = async () => {
+    setIsSyncing(true);
+    setSyncFeedback(null);
+    try {
+      const res = await cloudPushSnapshot({
+        tablesList,
+        foodItems,
+        ordersByTable,
+        salesReceipts,
+      });
+      if (res.ok) {
+        setLastSyncedAt(res.syncedAt || Date.now());
+        setSyncFeedback('បញ្ជូនទិន្នន័យទាំងអស់ទៅ Supabase រួចរាល់!');
+      } else {
+        setSyncFeedback('បញ្ជូនទិន្នន័យទៅ Cloud មិនជោគជ័យទេ។');
+      }
+    } catch {
+      setSyncFeedback('មានបញ្ហាពេលភ្ជាប់ទៅ Supabase។');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
   // Number of currently occupied tables
   const occupiedTableCount = useMemo(() => {
     return Object.values(ordersByTable).filter((items) => items && items.length > 0).length;
@@ -180,7 +348,12 @@ export default function HomePage() {
 
   const handleAddTable = (tableName: string) => {
     if (!tablesList.includes(tableName)) {
-      saveTablesList([...tablesList, tableName]);
+      const next = [...tablesList, tableName];
+      saveTablesList(next);
+      lastMutationAtRef.current = Date.now();
+      if (cloudConfiguredRef.current) {
+        void cloudAddTable(tableName, next.length - 1);
+      }
     }
   };
 
@@ -201,6 +374,10 @@ export default function HomePage() {
     if (activeTable === tableName && nextTables.length > 0) {
       setActiveTable(nextTables[0]);
     }
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudDeleteTable(tableName);
+    }
   };
 
   // Save food items to localStorage
@@ -216,11 +393,19 @@ export default function HomePage() {
   const handleAddFood = (newItem: FoodItem) => {
     const updated = [newItem, ...foodItems];
     handleUpdateFoodItems(updated);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudSaveFood(newItem);
+    }
   };
 
   const handleUpdateFood = (updatedItem: FoodItem) => {
     const updated = foodItems.map((f) => (f.id === updatedItem.id ? updatedItem : f));
     handleUpdateFoodItems(updated);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudSaveFood(updatedItem);
+    }
   };
 
   const handleDeleteFood = (id: string) => {
@@ -237,6 +422,10 @@ export default function HomePage() {
       } catch {}
       return next;
     });
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudDeleteFood(id);
+    }
   };
 
   const handleResetDefaultFoods = () => {
@@ -254,6 +443,10 @@ export default function HomePage() {
       }
       return next;
     });
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudSaveTableOrder(table, newItems);
+    }
   };
 
   // Transfer all orders from one table to another (move / merge to larger table)
@@ -299,6 +492,10 @@ export default function HomePage() {
 
     // Auto-switch to the target table so the cashier immediately sees the transferred orders
     setActiveTable(targetTable);
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudTransferOrder(sourceTable, targetTable);
+    }
   };
 
   // Complete Sale for a table
@@ -309,6 +506,10 @@ export default function HomePage() {
       localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify(updatedReceipts));
     } catch (e) {
       console.warn('Failed to save sale receipt to localStorage:', e);
+    }
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current) {
+      void cloudSaveReceipt(receipt);
     }
     // Show thermal receipt modal immediately
     setCompletedReceipt(receipt);
@@ -378,12 +579,18 @@ export default function HomePage() {
         occupiedTableCount={occupiedTableCount}
       />
 
-      {/* Settings Modal (4-Theme Gallery) */}
+      {/* Settings Modal (4-Theme Gallery & Cloud Sync) */}
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         themeMode={themeMode}
         onChangeTheme={setThemeMode}
+        cloudStatus={cloudStatus}
+        isSyncing={isSyncing}
+        lastSyncedAt={lastSyncedAt}
+        onSyncPull={handleManualSyncPull}
+        onSyncPush={handleManualSyncPush}
+        syncFeedback={syncFeedback}
       />
 
       {/* Checkout Receipt Modal */}
@@ -404,6 +611,10 @@ export default function HomePage() {
         variant="warning"
         onConfirm={() => {
           handleUpdateFoodItems(INITIAL_FOOD_ITEMS);
+          lastMutationAtRef.current = Date.now();
+          if (cloudConfiguredRef.current) {
+            void cloudReplaceFoods(INITIAL_FOOD_ITEMS);
+          }
           setIsResetFoodsConfirmOpen(false);
         }}
         onCancel={() => setIsResetFoodsConfirmOpen(false)}
