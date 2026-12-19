@@ -745,6 +745,36 @@ html.dark.theme-frost .text-neutral-900\/80 {
   }
 }
 
+/* =====================================================================
+   LOW-RAM MOBILE / ANDROID OPTIMIZATION
+   Prevents GPU compositor crashes & blank screens on 2GB-3GB RAM phones
+   by turning off heavy multi-layer backdrop-filter blur & fixed gradients.
+   ===================================================================== */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  body {
+    background-attachment: scroll !important;
+  }
+  .theme-card,
+  .theme-header,
+  .theme-bottom-nav,
+  html[data-theme] .bg-neutral-850,
+  html[data-theme] .bg-neutral-850\/60 {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html.theme-aura {
+    --t-surface-card: #ffffff;
+    --t-surface-nested: #f7f4fe;
+    --t-surface-header: #ffffff;
+    --t-surface-nav: #ffffff;
+    --t-card-blur: none;
+  }
+  .theme-card.table-card-interactive,
+  .table-card-interactive {
+    will-change: auto;
+  }
+}
+
 /* Custom discreet scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

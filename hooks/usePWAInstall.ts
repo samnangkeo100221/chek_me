@@ -15,13 +15,19 @@ export function usePWAInstall() {
 
   useEffect(() => {
     const checkStandalone = () => {
-      const standaloneMedia = window.matchMedia('(display-mode: standalone)').matches;
-      const iosStandalone =
-        (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-      return standaloneMedia || iosStandalone;
+      try {
+        const standaloneMedia =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(display-mode: standalone)').matches;
+        const iosStandalone =
+          (window.navigator as unknown as { standalone?: boolean }).standalone === true;
+        return Boolean(standaloneMedia || iosStandalone);
+      } catch {
+        return false;
+      }
     };
 
-    const userAgent = window.navigator.userAgent.toLowerCase();
+    const userAgent = (window.navigator?.userAgent || '').toLowerCase();
     const isIOSDevice = /iphone|ipad|ipod/.test(userAgent);
 
     const frame = window.requestAnimationFrame(() => {

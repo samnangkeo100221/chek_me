@@ -10,7 +10,7 @@ export default function PWARegister() {
 
     const registerSW = () => {
       navigator.serviceWorker
-        .register('/sw.js', { scope: '/' })
+        .register('/sw.js', { scope: '/', updateViaCache: 'none' })
         .catch((err) => {
           console.warn('Service worker registration skipped:', err);
         });

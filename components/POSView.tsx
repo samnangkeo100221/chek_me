@@ -592,11 +592,11 @@ export default function POSView({
       {/* ========================================================= */}
       {/* 1. HORIZONTAL TABLE TABS (តុ១, តុ២, តុ៣,...)               */}
       {/* ========================================================= */}
-      <div className="bg-neutral-850 border border-neutral-800 rounded-2xl p-2.5 shadow-sm space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+      <div className="bg-neutral-850 border border-neutral-800 rounded-2xl p-2 shadow-sm space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs px-0.5">
           <div className="flex items-center gap-2">
             <span className="font-bold text-neutral-200">Tab តុ:</span>
-            <span className="text-[11px] text-amber-400 font-medium">
+            <span className="text-[11px] text-amber-400 font-semibold">
               កំពុងលក់ {overallStats.occupied} តុ · សរុប {formatKHR(overallStats.totalUnpaid)}
             </span>
           </div>
@@ -606,10 +606,10 @@ export default function POSView({
               <button
                 type="button"
                 onClick={handleOpenTransferModal}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-xs font-semibold flex items-center gap-1 transition-colors"
+                className="px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[11px] font-semibold flex items-center gap-1 transition-colors"
                 title={`ផ្ទេរមុខម្ហូបទាំងអស់ពី ${currentTable} ទៅតុផ្សេង (រើទៅតុធំជាង)`}
               >
-                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <ArrowRightLeft className="w-3 h-3" />
                 <span>ផ្ទេរ {currentTable}</span>
               </button>
             )}
@@ -618,10 +618,10 @@ export default function POSView({
             <button
               type="button"
               onClick={() => handleClearTableToIdle(currentTable)}
-              className="px-2.5 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 text-xs font-semibold flex items-center gap-1 transition-colors"
+              className="px-2 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-neutral-700 text-[11px] font-semibold flex items-center gap-1 transition-colors"
               title={`សំអាត "${currentTable}" ឱ្យត្រឡប់ទៅស្ថានភាពទំនេរ (Idle)`}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3 h-3" />
               <span>សំអាតតុ</span>
             </button>
 
@@ -630,10 +630,10 @@ export default function POSView({
               <button
                 type="button"
                 onClick={() => handleRequestDeleteTable(currentTable)}
-                className="px-2.5 py-1 rounded-lg border border-red-500/40 text-red-400 hover:bg-red-500/10 text-xs font-semibold flex items-center gap-1 transition-colors"
+                className="px-2 py-1 rounded-lg border border-red-500/40 text-red-400 hover:bg-red-500/10 text-[11px] font-semibold flex items-center gap-1 transition-colors"
                 title={`លុប "${currentTable}"`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className="w-3 h-3" />
                 <span>លុបតុ</span>
               </button>
             )}
@@ -641,16 +641,16 @@ export default function POSView({
             <button
               type="button"
               onClick={() => setIsAddingTable(!isAddingTable)}
-              className="px-2.5 py-1 rounded-lg theme-cta font-bold text-xs flex items-center gap-1 transition-all"
+              className="px-2 py-1 rounded-lg theme-cta font-bold text-[11px] flex items-center gap-1 transition-all"
             >
-              <PlusCircle className="w-3.5 h-3.5" />
+              <PlusCircle className="w-3 h-3" />
               <span>បន្ថែមតុ</span>
             </button>
           </div>
         </div>
 
-        {/* Tab Strip with smooth horizontal scroll (extra padding prevents hover-zoom clipping) */}
-        <div className="flex items-center gap-2 overflow-x-auto py-2 px-1 scrollbar-thin">
+        {/* Compact Single-Row Table Strip with horizontal scroll */}
+        <div className="flex items-center gap-1.5 overflow-x-auto py-1 px-0.5 scrollbar-thin">
           {tablesList.map((tbl) => {
             const items = ordersByTable[tbl] || [];
             const isOccupied = items.length > 0;
@@ -684,99 +684,61 @@ export default function POSView({
                     setIsFreshQty(true);
                     setIsCatalogCollapsed(false);
                   }}
-                  className="flex items-center gap-2.5 px-3 py-2 text-left"
+                  title={`${tbl} · ${cap.labelKm}${isOccupied ? ` · ${items.length} មុខ (${formatKHR(tableTotal)})` : ' · ទំនេរ'}`}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-left"
                 >
-                  {/* Visual Capacity Icon Badge */}
+                  {/* Live Status Dot */}
                   <span
-                    className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border transition-transform duration-200 group-hover:scale-110"
+                    className={`w-2 h-2 rounded-full shrink-0 ${isOccupied ? 'animate-pulse' : ''}`}
+                    style={{
+                      backgroundColor: isSelected
+                        ? 'var(--t-accent-on-solid)'
+                        : isOccupied
+                        ? 'var(--t-amber)'
+                        : 'var(--t-emerald)',
+                    }}
+                  />
+
+                  {/* Compact Capacity Icon */}
+                  <CapacityIcon
+                    className="w-3.5 h-3.5 shrink-0 opacity-90"
                     style={
                       isSelected
-                        ? {
-                            backgroundColor: 'rgba(0,0,0,0.16)',
-                            borderColor: 'rgba(0,0,0,0.14)',
-                            color: 'var(--t-accent-on-solid)',
-                          }
+                        ? { color: 'var(--t-accent-on-solid)' }
                         : isOccupied
-                        ? {
-                            backgroundColor: 'var(--t-accent-soft)',
-                            borderColor: 'var(--t-accent-soft-border)',
-                            color: 'var(--t-accent)',
-                          }
-                        : {
-                            backgroundColor: 'var(--t-emerald-soft)',
-                            borderColor: 'var(--t-emerald-border)',
-                            color: 'var(--t-emerald-text)',
-                          }
+                        ? { color: 'var(--t-accent)' }
+                        : { color: 'var(--t-emerald-text)' }
                     }
-                    title={`ចំណុះ: ${cap.labelKm}`}
-                  >
-                    <CapacityIcon className="w-3.5 h-3.5" />
-                  </span>
+                  />
 
-                  {/* Table Name + Status & Seat Capacity Row */}
-                  <div className="flex flex-col items-start gap-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold leading-none">{tbl}</span>
-                      <span
-                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold leading-none border"
-                        style={
-                          isSelected
-                            ? {
-                                backgroundColor: 'rgba(0,0,0,0.14)',
-                                borderColor: 'rgba(0,0,0,0.1)',
-                                color: 'var(--t-accent-on-solid)',
-                              }
-                            : cap.kind === 'vip'
-                            ? {
-                                backgroundColor: 'var(--t-amber-soft)',
-                                borderColor: 'var(--t-amber-border)',
-                                color: 'var(--t-amber-text)',
-                              }
-                            : {
-                                backgroundColor: 'var(--t-surface-elevated)',
-                                borderColor: 'var(--t-border-strong)',
-                                color: 'var(--t-text-muted)',
-                              }
-                        }
-                      >
-                        {cap.labelKm}
-                      </span>
-                    </div>
+                  {/* Table Name */}
+                  <span className="font-bold text-xs leading-none">{tbl}</span>
 
-                    {isOccupied ? (
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full animate-pulse"
-                          style={{
-                            backgroundColor: isSelected ? 'var(--t-accent-on-solid)' : 'var(--t-amber)',
-                          }}
-                        />
-                        <span
-                          className={`text-[10px] px-1.5 py-0.2 rounded-md font-bold tabular-nums leading-tight ${
-                            isSelected
-                              ? 'bg-neutral-950 text-amber-400'
-                              : 'bg-amber-500 text-neutral-950'
-                          }`}
-                        >
-                          {items.length} មុខ · {formatKHR(tableTotal)}
-                        </span>
-                      </div>
-                    ) : (
-                      <span
-                        className={`inline-flex items-center gap-1 text-[10px] font-medium leading-tight ${
-                          isSelected ? 'text-neutral-900/80' : 'text-emerald-500'
-                        }`}
-                      >
-                        <span
-                          className="w-1.5 h-1.5 rounded-full"
-                          style={{
-                            backgroundColor: isSelected ? 'currentColor' : 'var(--t-emerald)',
-                          }}
-                        />
-                        ទំនេរ
-                      </span>
-                    )}
-                  </div>
+                  {/* Single-row inline bill amount (occupied) or seat capacity (idle) */}
+                  {isOccupied ? (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold tabular-nums leading-none ${
+                        isSelected
+                          ? 'bg-neutral-950 text-amber-400'
+                          : 'bg-amber-500 text-neutral-950'
+                      }`}
+                    >
+                      {items.length} · {formatKHR(tableTotal)}
+                    </span>
+                  ) : (
+                    <span
+                      className="text-[10px] font-semibold leading-none opacity-80"
+                      style={{
+                        color: isSelected
+                          ? 'var(--t-accent-on-solid)'
+                          : cap.kind === 'vip'
+                          ? 'var(--t-amber-text)'
+                          : 'var(--t-text-muted)',
+                      }}
+                    >
+                      {cap.labelKm}
+                    </span>
+                  )}
                 </button>
 
                 {tablesList.length > 1 && (
@@ -786,13 +748,13 @@ export default function POSView({
                       e.stopPropagation();
                       handleRequestDeleteTable(tbl);
                     }}
-                    className={`pr-2 pl-0.5 py-2 opacity-60 hover:opacity-100 transition-opacity ${
+                    className={`pr-1.5 pl-0.5 py-1.5 opacity-60 hover:opacity-100 transition-opacity ${
                       isSelected ? 'text-neutral-950' : 'text-red-400'
                     }`}
                     title={`លុប ${tbl}`}
                     aria-label={`លុប ${tbl}`}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-3 h-3" />
                   </button>
                 )}
               </div>
@@ -1681,8 +1643,8 @@ export default function POSView({
                 </form>
               )}
 
-              {/* Grid of tables */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto scrollbar-thin p-1.5">
+              {/* Compact Single-Row Grid of tables */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-56 overflow-y-auto scrollbar-thin p-1">
                 {tablesList
                   .filter((tbl) => tbl !== currentTable)
                   .map((tbl) => {
@@ -1706,7 +1668,8 @@ export default function POSView({
                         key={tbl}
                         type="button"
                         onClick={() => setTargetTableForTransfer(tbl)}
-                        className={`theme-card table-card-interactive group p-2.5 rounded-xl border text-left relative flex flex-col justify-between gap-1.5 ${
+                        title={`${tbl} · ${cap.labelKm}${isOccupied ? ` · ${items.length} មុខ (${formatKHR(tblTotal)})` : ' · ទំនេរ'}`}
+                        className={`theme-card table-card-interactive group px-2.5 py-1.5 rounded-xl border text-left relative flex items-center justify-between gap-1.5 min-w-0 ${
                           isSelected
                             ? 'bg-amber-500 text-neutral-950 border-amber-400 shadow-md ring-2 ring-amber-400/40 font-bold'
                             : isOccupied
@@ -1714,90 +1677,52 @@ export default function POSView({
                             : 'bg-neutral-850 text-neutral-200 border-neutral-800 hover:border-neutral-700 hover:bg-neutral-800'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1.5 w-full">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className="w-6 h-6 rounded-md flex items-center justify-center shrink-0 border transition-transform duration-200 group-hover:scale-110"
-                              style={
-                                isSelected
-                                  ? {
-                                      backgroundColor: 'rgba(0,0,0,0.16)',
-                                      borderColor: 'rgba(0,0,0,0.12)',
-                                      color: 'var(--t-accent-on-solid)',
-                                    }
-                                  : isOccupied
-                                  ? {
-                                      backgroundColor: 'var(--t-accent-soft)',
-                                      borderColor: 'var(--t-accent-soft-border)',
-                                      color: 'var(--t-accent)',
-                                    }
-                                  : {
-                                      backgroundColor: 'var(--t-emerald-soft)',
-                                      borderColor: 'var(--t-emerald-border)',
-                                      color: 'var(--t-emerald-text)',
-                                    }
-                              }
-                            >
-                              <CapacityIcon className="w-3.5 h-3.5" />
-                            </span>
-                            <span className="text-xs font-bold truncate">{tbl}</span>
-                          </div>
-                          {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${isOccupied ? 'animate-pulse' : ''}`}
+                            style={{
+                              backgroundColor: isSelected
+                                ? 'var(--t-accent-on-solid)'
+                                : isOccupied
+                                ? 'var(--t-amber)'
+                                : 'var(--t-emerald)',
+                            }}
+                          />
+                          <CapacityIcon
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={
+                              isSelected
+                                ? { color: 'var(--t-accent-on-solid)' }
+                                : isOccupied
+                                ? { color: 'var(--t-accent)' }
+                                : { color: 'var(--t-emerald-text)' }
+                            }
+                          />
+                          <span className="text-xs font-bold truncate leading-none">{tbl}</span>
                         </div>
 
-                        <div className="flex items-center justify-between gap-1 w-full text-[10px]">
+                        <div className="flex items-center gap-1 shrink-0 text-[10px] leading-none">
                           {isOccupied ? (
                             <span
-                              className={`${
+                              className={`font-bold tabular-nums ${
                                 isSelected ? 'text-neutral-950' : 'text-amber-400'
-                              } font-medium truncate inline-flex items-center gap-1`}
+                              }`}
                             >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
-                                style={{
-                                  backgroundColor: isSelected
-                                    ? 'var(--t-accent-on-solid)'
-                                    : 'var(--t-amber)',
-                                }}
-                              />
-                              {items.length} មុខ · {formatKHR(tblTotal)}
+                              {formatKHR(tblTotal)}
                             </span>
                           ) : (
                             <span
-                              className={`${
-                                isSelected ? 'text-neutral-900/80' : 'text-emerald-400'
-                              } font-medium inline-flex items-center gap-1`}
+                              className="font-semibold opacity-80"
+                              style={{
+                                color: isSelected
+                                  ? 'var(--t-accent-on-solid)'
+                                  : 'var(--t-text-muted)',
+                              }}
                             >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                style={{
-                                  backgroundColor: isSelected
-                                    ? 'currentColor'
-                                    : 'var(--t-emerald)',
-                                }}
-                              />
-                              ទំនេរ
+                              {cap.labelKm}
                             </span>
                           )}
-
-                          <span
-                            className="px-1.5 py-0.5 rounded text-[9px] font-bold border shrink-0"
-                            style={
-                              isSelected
-                                ? {
-                                    backgroundColor: 'rgba(0,0,0,0.14)',
-                                    borderColor: 'rgba(0,0,0,0.1)',
-                                    color: 'var(--t-accent-on-solid)',
-                                  }
-                                : {
-                                    backgroundColor: 'var(--t-surface-elevated)',
-                                    borderColor: 'var(--t-border-strong)',
-                                    color: 'var(--t-text-muted)',
-                                  }
-                            }
-                          >
-                            {cap.labelKm}
-                          </span>
+                          {isSelected && <Check className="w-3 h-3 shrink-0" />}
                         </div>
                       </button>
                     );

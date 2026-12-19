@@ -200,6 +200,7 @@ export default function PWAInstallButton({
                 </li>
               </ol>
             ) : (
+              <>
               <ol className="space-y-2.5 text-xs leading-relaxed" style={{ color: 'var(--t-text-secondary)' }}>
                 <li className="flex items-start gap-2.5">
                   <span
@@ -235,6 +236,18 @@ export default function PWAInstallButton({
                   </span>
                 </li>
               </ol>
+              <div
+                className="rounded-xl border p-2.5 text-[11px] leading-relaxed"
+                style={{
+                  backgroundColor: 'var(--t-amber-soft)',
+                  borderColor: 'var(--t-amber-border)',
+                  color: 'var(--t-amber-text)',
+                }}
+              >
+                <strong>គន្លឹះសម្រាប់ទូរស័ព្ទ RAM 2GB–3GB:</strong> បើដំឡើងរួចបើកមិនចេញ សូមលុបរូបចាស់ចេញ រួចជ្រើសរើស{' '}
+                <strong>«បង្កើតផ្លូវកាត់ (Create shortcut)»</strong> ជំនួសវិញ ដើម្បីបើកបានរលូនតាម Chrome។
+              </div>
+              </>
             )}
 
             <button

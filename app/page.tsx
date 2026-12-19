@@ -94,7 +94,9 @@ export default function HomePage() {
         const stored = localStorage.getItem(TABLES_LIST_STORAGE_KEY);
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed.filter((t): t is string => typeof t === 'string' && t.trim().length > 0);
+          }
         }
       } catch (e) {
         console.warn('Failed to load tables list:', e);
@@ -110,7 +112,10 @@ export default function HomePage() {
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem(FOOD_STORAGE_KEY);
-        if (stored) return JSON.parse(stored);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        }
       } catch (e) {
         console.warn('Failed to load foods:', e);
       }
@@ -123,7 +128,12 @@ export default function HomePage() {
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem(TABLE_ORDERS_STORAGE_KEY);
-        if (stored) return JSON.parse(stored);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed;
+          }
+        }
       } catch (e) {
         console.warn('Failed to load table orders:', e);
       }
@@ -135,7 +145,10 @@ export default function HomePage() {
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem(RECEIPT_STORAGE_KEY);
-        if (stored) return JSON.parse(stored);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) return parsed;
+        }
       } catch (e) {
         console.warn('Failed to load receipts:', e);
       }
