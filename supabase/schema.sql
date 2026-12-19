@@ -6,17 +6,19 @@
 -- Safe to re-run on both fresh and existing databases!
 -- =====================================================================
 
--- 1. Accounts table (username + scrypt password hash, NO Gmail required)
+-- 1. Accounts table (Owner linked to Gmail; Shop 2 & Shop 3 use username + scrypt password hash managed only by owner)
 create table if not exists public.pos_accounts (
   id text primary key check (id in ('owner', 'shop2', 'shop3')),
   role text not null check (role in ('owner', 'branch')),
   branch_id text check (branch_id is null or branch_id in ('shop2', 'shop3')),
   display_name text not null,
   username text not null unique,
+  owner_email text,
   password_hash text not null,
   session_version integer not null default 1,
   updated_at timestamptz not null default now()
 );
+alter table public.pos_accounts add column if not exists owner_email text;
 
 -- 2. Tables list (isolated per branch_id: 'shop2' | 'shop3')
 create table if not exists public.pos_tables (
@@ -83,7 +85,7 @@ declare
   pk_cols text[];
 begin
   -- pos_tables PK -> (branch_id, name)
-  select c.conname, array_agg(a.attname order by k.ord)
+  select c.conname, array_agg(a.attname::text order by k.ord)
     into pk_name, pk_cols
   from pg_constraint c
   join unnest(c.conkey) with ordinality as k(attnum, ord) on true
@@ -97,7 +99,7 @@ begin
 
   -- pos_foods PK -> (branch_id, id)
   pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord)
+  select c.conname, array_agg(a.attname::text order by k.ord)
     into pk_name, pk_cols
   from pg_constraint c
   join unnest(c.conkey) with ordinality as k(attnum, ord) on true
@@ -111,7 +113,7 @@ begin
 
   -- pos_table_orders PK -> (branch_id, table_name)
   pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord)
+  select c.conname, array_agg(a.attname::text order by k.ord)
     into pk_name, pk_cols
   from pg_constraint c
   join unnest(c.conkey) with ordinality as k(attnum, ord) on true
@@ -125,7 +127,7 @@ begin
 
   -- pos_receipts PK -> (branch_id, id)
   pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord)
+  select c.conname, array_agg(a.attname::text order by k.ord)
     into pk_name, pk_cols
   from pg_constraint c
   join unnest(c.conkey) with ordinality as k(attnum, ord) on true
@@ -150,3 +152,13 @@ alter table public.pos_tables enable row level security;
 alter table public.pos_foods enable row level security;
 alter table public.pos_table_orders enable row level security;
 alter table public.pos_receipts enable row level security;
+
+-- Ensure server-side service_role always has full privileges on all POS tables
+grant usage on schema public to service_role;
+grant all on table
+  public.pos_accounts,
+  public.pos_tables,
+  public.pos_foods,
+  public.pos_table_orders,
+  public.pos_receipts
+to service_role;

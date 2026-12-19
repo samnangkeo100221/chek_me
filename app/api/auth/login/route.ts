@@ -35,18 +35,17 @@ export async function POST(req: NextRequest) {
     }
 
     const { accounts, persistence } = await loadAccountsFromStore();
-    if (!accounts.some((a) => a.id === 'owner')) {
-      return NextResponse.json(
-        { error: 'មិនទាន់បានកំណត់គណនីដំបូងទេ។', setupRequired: true },
-        { status: 409 }
-      );
-    }
+    const matched = accounts.find(
+      (a) => a.role === 'branch' && a.username.toLowerCase() === username
+    );
 
-    const matched = accounts.find((a) => a.username.toLowerCase() === username);
     if (!matched || !verifyPassword(password, matched.password_hash)) {
       recordFailedLogin(rateKey);
       return NextResponse.json(
-        { error: 'ឈ្មោះគណនី ឬលេខសម្ងាត់មិនត្រឹមត្រូវទេ។' },
+        {
+          error:
+            'ឈ្មោះគណនី ឬលេខសម្ងាត់មិនត្រឹមត្រូវ (ឬម្ចាស់ហាងមិនទាន់កំណត់លេខសម្ងាត់ឲ្យហាងនេះទេ)។',
+        },
         { status: 401 }
       );
     }
@@ -54,16 +53,11 @@ export async function POST(req: NextRequest) {
     clearFailedLogins(rateKey);
     const { token, expiresAt } = signSessionToken(matched);
 
-    const visibleAccounts =
-      matched.role === 'owner'
-        ? accounts.map(toPublicAccount)
-        : [toPublicAccount(matched)];
-
     return NextResponse.json({
       token,
       expiresAt,
       account: toPublicAccount(matched),
-      accounts: visibleAccounts,
+      accounts: [toPublicAccount(matched)],
       persistence,
     });
   } catch {

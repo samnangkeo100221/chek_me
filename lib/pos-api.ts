@@ -72,19 +72,17 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
   return (await res.json()) as AuthStatusResponse;
 }
 
-export async function setupInitialAccounts(payload: {
-  owner: { displayName: string; username: string; password: string };
-  shop2: { displayName: string; username: string; password: string };
-  shop3: { displayName: string; username: string; password: string };
-}): Promise<{ session?: AuthSession; error?: string }> {
-  const res = await fetch('/api/auth/setup', {
+export async function loginOwnerWithGoogle(
+  idToken: string
+): Promise<{ session?: AuthSession; error?: string }> {
+  const res = await fetch('/api/auth/google', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ idToken }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<AuthSession> & { error?: string };
   if (!res.ok || !data.token || !data.account) {
-    return { error: data.error || 'មិនអាចបង្កើតគណនីបានទេ។' };
+    return { error: data.error || 'មិនអាចចូលដោយ Google (Gmail) បានទេ។' };
   }
   setClientAuthToken(data.token);
   return {
@@ -101,7 +99,7 @@ export async function setupInitialAccounts(payload: {
 export async function loginWithCredentials(
   username: string,
   password: string
-): Promise<{ session?: AuthSession; error?: string; setupRequired?: boolean }> {
+): Promise<{ session?: AuthSession; error?: string }> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -109,12 +107,10 @@ export async function loginWithCredentials(
   });
   const data = (await res.json().catch(() => ({}))) as Partial<AuthSession> & {
     error?: string;
-    setupRequired?: boolean;
   };
   if (!res.ok || !data.token || !data.account) {
     return {
       error: data.error || 'ឈ្មោះគណនី ឬលេខសម្ងាត់មិនត្រឹមត្រូវ។',
-      setupRequired: data.setupRequired,
     };
   }
   setClientAuthToken(data.token);

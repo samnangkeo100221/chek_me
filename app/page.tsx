@@ -35,6 +35,7 @@ import {
   setClientAuthToken,
   type CloudSyncStatus,
 } from '@/lib/pos-api';
+import { signOutOwnerGoogle } from '@/lib/firebase-client';
 import {
   sanitizeFoodItem,
   sanitizeOrderItems,
@@ -128,9 +129,11 @@ export default function HomePage() {
 
   // Auth state (Bearer token kept strictly in JS memory inside pos-api.ts)
   const [authChecking, setAuthChecking] = useState(true);
-  const [setupRequired, setSetupRequired] = useState(false);
+  const [ownerLinked, setOwnerLinked] = useState(false);
   const [authPersistence, setAuthPersistence] = useState<'supabase' | 'memory'>('memory');
   const [authSchemaMissing, setAuthSchemaMissing] = useState(false);
+  const [authPermissionDenied, setAuthPermissionDenied] = useState(false);
+  const [authKeyIssue, setAuthKeyIssue] = useState<'anon_key' | 'missing_grant' | null>(null);
   const [currentAccount, setCurrentAccount] = useState<PublicAccount | null>(null);
   const [allAccounts, setAllAccounts] = useState<PublicAccount[]>([]);
 
@@ -194,13 +197,15 @@ export default function HomePage() {
     fetchAuthStatus()
       .then((status) => {
         if (cancelled) return;
-        setSetupRequired(status.setupRequired);
+        setOwnerLinked(status.ownerLinked);
         setAuthPersistence(status.persistence);
         setAuthSchemaMissing(Boolean(status.schemaMissing));
+        setAuthPermissionDenied(Boolean(status.permissionDenied));
+        setAuthKeyIssue(status.keyIssue || null);
       })
       .catch(() => {
         if (!cancelled) {
-          setSetupRequired(true);
+          setOwnerLinked(false);
           setAuthPersistence('memory');
         }
       })
@@ -390,7 +395,7 @@ export default function HomePage() {
     setCurrentAccount(session.account);
     setAllAccounts(session.accounts);
     setAuthPersistence(session.persistence);
-    setSetupRequired(false);
+    setOwnerLinked(true);
     setCurrentView('pos');
     const initialView: OwnerBranchView =
       session.account.role === 'owner' ? 'overview' : session.account.branchId || 'shop2';
@@ -401,6 +406,7 @@ export default function HomePage() {
   };
 
   const handleLogout = () => {
+    void signOutOwnerGoogle();
     setClientAuthToken(null);
     setCurrentAccount(null);
     setAllAccounts([]);
@@ -550,6 +556,16 @@ export default function HomePage() {
       const raw = JSON.parse(text) as Record<string, unknown>;
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         setBackupFeedback('ឯកសារ Backup មិនត្រឹមត្រូវទេ។');
+        return;
+      }
+      if (
+        typeof raw.branchId === 'string' &&
+        (raw.branchId === 'shop2' || raw.branchId === 'shop3') &&
+        raw.branchId !== activeBranch
+      ) {
+        setBackupFeedback(
+          `ឯកសារ Backup នេះជារបស់គណនី "${raw.branchId}" មិនអាចស្ដារចូល "${activeBranch}" បានទេ (ការពារច្រឡំទិន្នន័យ)។`
+        );
         return;
       }
       if (!Array.isArray(raw.tablesList)) {
@@ -895,13 +911,15 @@ export default function HomePage() {
     );
   }
 
-  // Unauthenticated gate: username + password login (NO Gmail!) or one-time 3-account setup
+  // Unauthenticated gate: Owner Gmail Sign-In & Branch username/password login (no setup screen)
   if (!currentAccount) {
     return (
       <LoginScreen
-        setupRequired={setupRequired}
+        ownerLinked={ownerLinked}
         persistence={authPersistence}
         schemaMissing={authSchemaMissing}
+        permissionDenied={authPermissionDenied}
+        keyIssue={authKeyIssue}
         themeMode={themeMode}
         onChangeTheme={setThemeMode}
         onAuthenticated={handleAuthenticated}
@@ -1083,6 +1101,7 @@ export default function HomePage() {
         }}
         onLogout={handleLogout}
         activeBranchLabel={activeBranchLabel || currentAccount.displayName}
+        activeBranchId={activeBranch}
       />
 
       {/* Checkout Receipt Modal */}

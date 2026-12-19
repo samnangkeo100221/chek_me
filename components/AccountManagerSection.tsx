@@ -2,14 +2,16 @@
 
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Eye,
   EyeOff,
   Loader2,
+  Lock,
+  Mail,
   Save,
   ShieldCheck,
   Store,
-  AlertCircle,
 } from 'lucide-react';
 import { updateAccountCredentials } from '@/lib/pos-api';
 import type { PublicAccount } from '@/lib/auth-types';
@@ -23,7 +25,6 @@ interface AccountManagerSectionProps {
 interface DraftState {
   displayName: string;
   username: string;
-  currentPassword: string;
   newPassword: string;
 }
 
@@ -38,7 +39,6 @@ export default function AccountManagerSection({
       map[a.id] = {
         displayName: a.displayName,
         username: a.username,
-        currentPassword: '',
         newPassword: '',
       };
     });
@@ -49,13 +49,47 @@ export default function AccountManagerSection({
   const [feedback, setFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showPw, setShowPw] = useState(false);
 
-  const visibleAccounts = currentAccount.role === 'owner' ? accounts : [currentAccount];
+  // Branch accounts cannot modify usernames or passwords — strictly read-only info card
+  if (currentAccount.role !== 'owner') {
+    return (
+      <div
+        className="rounded-2xl border p-3.5 flex items-start gap-2.5"
+        style={{
+          backgroundColor: 'var(--t-surface-nested)',
+          borderColor: 'var(--t-border-strong)',
+        }}
+      >
+        <div
+          className="w-9 h-9 rounded-xl flex items-center justify-center border shrink-0"
+          style={{
+            backgroundColor: 'var(--t-accent-soft)',
+            borderColor: 'var(--t-accent-soft-border)',
+            color: 'var(--t-accent)',
+          }}
+        >
+          <Lock className="w-4 h-4" />
+        </div>
+        <div className="space-y-0.5">
+          <div className="text-sm font-bold" style={{ color: 'var(--t-text-primary)' }}>
+            គណនី៖ {currentAccount.displayName} ({currentAccount.username})
+          </div>
+          <p className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
+            ឈ្មោះគណនី និងលេខសម្ងាត់ អាចកំណត់ និងកែប្រែបានតែដោយម្ចាស់ហាងប៉ុណ្ណោះ។
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const orderedAccounts: PublicAccount[] = (['owner', 'shop2', 'shop3'] as const)
+    .map((id) => accounts.find((a) => a.id === id))
+    .filter((a): a is PublicAccount => Boolean(a));
 
   const handleFieldChange = (id: string, field: keyof DraftState, value: string) => {
     setDrafts((prev) => ({
       ...prev,
       [id]: {
-        ...(prev[id] || { displayName: '', username: '', currentPassword: '', newPassword: '' }),
+        ...(prev[id] || { displayName: '', username: '', newPassword: '' }),
         [field]: value,
       },
     }));
@@ -65,7 +99,6 @@ export default function AccountManagerSection({
     const draft = drafts[target.id] || {
       displayName: target.displayName,
       username: target.username,
-      currentPassword: '',
       newPassword: '',
     };
     setSavingId(target.id);
@@ -76,24 +109,29 @@ export default function AccountManagerSection({
     });
 
     try {
-      const res = await updateAccountCredentials({
-        targetId: target.id,
-        displayName: draft.displayName.trim(),
-        username: draft.username.trim(),
-        ...(draft.newPassword ? { newPassword: draft.newPassword } : {}),
-        ...(target.id === currentAccount.id && draft.currentPassword
-          ? { currentPassword: draft.currentPassword }
-          : {}),
-      });
+      const payload =
+        target.role === 'owner'
+          ? {
+              targetId: target.id,
+              displayName: draft.displayName.trim(),
+            }
+          : {
+              targetId: target.id,
+              displayName: draft.displayName.trim(),
+              username: draft.username.trim(),
+              ...(draft.newPassword ? { newPassword: draft.newPassword } : {}),
+            };
+
+      const res = await updateAccountCredentials(payload);
 
       if (res.ok && res.account && res.accounts) {
         onAccountsUpdated(res.account, res.accounts);
+        const updated = res.accounts.find((a) => a.id === target.id);
         setDrafts((prev) => ({
           ...prev,
           [target.id]: {
-            displayName: res.accounts!.find((a) => a.id === target.id)?.displayName || draft.displayName,
-            username: res.accounts!.find((a) => a.id === target.id)?.username || draft.username,
-            currentPassword: '',
+            displayName: updated?.displayName || draft.displayName,
+            username: updated?.username || draft.username,
             newPassword: '',
           },
         }));
@@ -139,14 +177,10 @@ export default function AccountManagerSection({
           </div>
           <div>
             <div className="text-sm font-bold" style={{ color: 'var(--t-text-primary)' }}>
-              {currentAccount.role === 'owner'
-                ? 'គ្រប់គ្រងគណនីទាំង ៣ (ឈ្មោះ & លេខសម្ងាត់)'
-                : 'កែប្រែគណនីរបស់អ្នក (ឈ្មោះ & លេខសម្ងាត់)'}
+              គ្រប់គ្រងគណនី (ម្ចាស់ហាងតែម្នាក់គត់)
             </div>
             <div className="text-[11px]" style={{ color: 'var(--t-text-muted)' }}>
-              {currentAccount.role === 'owner'
-                ? 'ម្ចាស់អាចកែឈ្មោះហាង ឈ្មោះគណនី និងលេខសម្ងាត់របស់ទាំង ៣ គណនីបាន'
-                : 'បញ្ចូលលេខសម្ងាត់បច្ចុប្បន្នដើម្បីប្ដូរឈ្មោះគណនី ឬលេខសម្ងាត់ថ្មី'}
+              ម្ចាស់ចូលដោយ Gmail · កំណត់ & កែប្រែឈ្មោះ/លេខសម្ងាត់ហាងទី២ និងទី៣
             </div>
           </div>
         </div>
@@ -166,14 +200,13 @@ export default function AccountManagerSection({
       </div>
 
       <div className="space-y-2.5">
-        {visibleAccounts.map((acc) => {
+        {orderedAccounts.map((acc) => {
           const draft = drafts[acc.id] || {
             displayName: acc.displayName,
             username: acc.username,
-            currentPassword: '',
             newPassword: '',
           };
-          const isSelf = acc.id === currentAccount.id;
+          const isOwner = acc.role === 'owner';
           const isSaving = savingId === acc.id;
           const msg = feedback[acc.id];
 
@@ -186,9 +219,9 @@ export default function AccountManagerSection({
                 borderColor: 'var(--t-border)',
               }}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--t-text-primary)' }}>
-                  {acc.role === 'owner' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs font-extrabold" style={{ color: 'var(--t-text-primary)' }}>
+                  {isOwner ? (
                     <ShieldCheck className="w-3.5 h-3.5" style={{ color: 'var(--t-accent)' }} />
                   ) : (
                     <Store
@@ -199,9 +232,20 @@ export default function AccountManagerSection({
                     />
                   )}
                   <span>
-                    {acc.role === 'owner' ? 'គណនីម្ចាស់' : acc.id === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'}
-                    {isSelf ? ' (អ្នកកំពុងប្រើ)' : ''}
+                    {isOwner ? 'គណនីម្ចាស់ (Gmail)' : acc.id === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'}
                   </span>
+                  {!isOwner && acc.hasPassword === false && (
+                    <span
+                      className="text-[10px] px-1.5 py-0.5 rounded border font-semibold"
+                      style={{
+                        backgroundColor: 'var(--t-amber-soft)',
+                        borderColor: 'var(--t-amber-border)',
+                        color: 'var(--t-amber-text)',
+                      }}
+                    >
+                      មិនទាន់កំណត់លេខសម្ងាត់
+                    </span>
+                  )}
                 </div>
 
                 <button
@@ -215,39 +259,13 @@ export default function AccountManagerSection({
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={draft.displayName}
-                  onChange={(e) => handleFieldChange(acc.id, 'displayName', e.target.value)}
-                  placeholder="ឈ្មោះហាង/គណនី"
-                  className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
-                  style={{
-                    backgroundColor: 'var(--t-surface-inset)',
-                    borderColor: 'var(--t-border-strong)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                />
-                <input
-                  type="text"
-                  autoComplete="off"
-                  value={draft.username}
-                  onChange={(e) => handleFieldChange(acc.id, 'username', e.target.value)}
-                  placeholder="ឈ្មោះគណនី (Login)"
-                  className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
-                  style={{
-                    backgroundColor: 'var(--t-surface-inset)',
-                    borderColor: 'var(--t-border-strong)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                />
-                {isSelf && (
+              {isOwner ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
-                    type={showPw ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={draft.currentPassword}
-                    onChange={(e) => handleFieldChange(acc.id, 'currentPassword', e.target.value)}
-                    placeholder="លេខសម្ងាត់ចាស់ (បើប្ដូរ)"
+                    type="text"
+                    value={draft.displayName}
+                    onChange={(e) => handleFieldChange(acc.id, 'displayName', e.target.value)}
+                    placeholder="ឈ្មោះបង្ហាញម្ចាស់"
                     className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
                     style={{
                       backgroundColor: 'var(--t-surface-inset)',
@@ -255,23 +273,64 @@ export default function AccountManagerSection({
                       color: 'var(--t-text-primary)',
                     }}
                   />
-                )}
-                <input
-                  type={showPw ? 'text' : 'password'}
-                  autoComplete="new-password"
-                  value={draft.newPassword}
-                  onChange={(e) => handleFieldChange(acc.id, 'newPassword', e.target.value)}
-                  placeholder="លេខសម្ងាត់ថ្មី (ទុកទទេបើមិនប្ដូរ)"
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none ${
-                    isSelf ? '' : 'sm:col-span-2'
-                  }`}
-                  style={{
-                    backgroundColor: 'var(--t-surface-inset)',
-                    borderColor: 'var(--t-border-strong)',
-                    color: 'var(--t-text-primary)',
-                  }}
-                />
-              </div>
+                  <div
+                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 truncate"
+                    style={{
+                      backgroundColor: 'var(--t-surface-nested)',
+                      borderColor: 'var(--t-border)',
+                      color: 'var(--t-text-secondary)',
+                    }}
+                  >
+                    <Mail className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
+                    <span className="truncate">{acc.email || acc.username}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={draft.displayName}
+                    onChange={(e) => handleFieldChange(acc.id, 'displayName', e.target.value)}
+                    placeholder="ឈ្មោះហាង"
+                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--t-surface-inset)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-primary)',
+                    }}
+                  />
+                  <input
+                    type="text"
+                    autoComplete="off"
+                    value={draft.username}
+                    onChange={(e) => handleFieldChange(acc.id, 'username', e.target.value)}
+                    placeholder="ឈ្មោះគណនី (Login)"
+                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                    style={{
+                      backgroundColor: 'var(--t-surface-inset)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-primary)',
+                    }}
+                  />
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={draft.newPassword}
+                    onChange={(e) => handleFieldChange(acc.id, 'newPassword', e.target.value)}
+                    placeholder={
+                      acc.hasPassword
+                        ? 'លេខសម្ងាត់ថ្មី (ទុកទទេបើមិនប្ដូរ)'
+                        : 'កំណត់លេខសម្ងាត់យ៉ាងតិច ៤ តួ'
+                    }
+                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none sm:col-span-2"
+                    style={{
+                      backgroundColor: 'var(--t-surface-inset)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-primary)',
+                    }}
+                  />
+                </div>
+              )}
 
               {msg && (
                 <div

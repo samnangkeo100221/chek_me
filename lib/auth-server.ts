@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { NextRequest } from 'next/server';
-import { getSupabaseServerClient } from './supabase-server';
+import { getSupabaseKeyRole, getSupabaseServerClient } from './supabase-server';
 import type { AccountId, AccountRole, BranchId, PublicAccount } from './auth-types';
 
 export interface StoredAccountRecord {
@@ -9,6 +9,7 @@ export interface StoredAccountRecord {
   branch_id: BranchId | null;
   display_name: string;
   username: string;
+  owner_email?: string | null;
   password_hash: string;
   session_version: number;
   updated_at: string;
@@ -108,6 +109,10 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
+export function hasConfiguredPassword(storedHash: string): boolean {
+  return typeof storedHash === 'string' && storedHash.startsWith('scrypt$');
+}
+
 function base64UrlEncode(input: string): string {
   return Buffer.from(input, 'utf8').toString('base64url');
 }
@@ -164,13 +169,29 @@ function verifyTokenSignature(token: string): TokenPayload | null {
   }
 }
 
+export function getLinkedOwnerEmail(owner: StoredAccountRecord | undefined): string | null {
+  const envEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  if (envEmail && envEmail.includes('@')) return envEmail;
+  if (owner?.owner_email && owner.owner_email.includes('@')) {
+    return owner.owner_email.trim().toLowerCase();
+  }
+  if (owner?.username && owner.username.includes('@')) {
+    return owner.username.trim().toLowerCase();
+  }
+  return null;
+}
+
 export function toPublicAccount(row: StoredAccountRecord): PublicAccount {
+  const linkedEmail =
+    row.role === 'owner' ? getLinkedOwnerEmail(row) : null;
   return {
     id: row.id,
     role: row.role,
     branchId: row.branch_id,
     displayName: row.display_name,
     username: row.username,
+    ...(row.role === 'owner' ? { email: linkedEmail } : {}),
+    hasPassword: hasConfiguredPassword(row.password_hash),
   };
 }
 
@@ -204,50 +225,243 @@ function isMissingTableErr(err: { code?: string; message?: string } | null): boo
   if (!err) return false;
   if (err.code === '42P01' || err.code === 'PGRST205') return true;
   const msg = (err.message || '').toLowerCase();
-  return msg.includes('does not exist') || msg.includes('could not find the table');
+  return (
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table') ||
+    (msg.includes('pos_accounts') && msg.includes('schema cache'))
+  );
+}
+
+function isMissingColumnErr(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42703' || err.code === 'PGRST204') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('owner_email') && (msg.includes('column') || msg.includes('schema cache'));
+}
+
+function isPermissionDeniedErr(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42501' || err.code === 'PGRST301') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('permission denied') || msg.includes('row-level security');
+}
+
+function detectKeyIssue(): 'anon_key' | 'missing_grant' {
+  return getSupabaseKeyRole() === 'anon' ? 'anon_key' : 'missing_grant';
+}
+
+function toUniformAccountRow(r: StoredAccountRecord, includeOwnerEmail: boolean) {
+  const base = {
+    id: r.id,
+    role: r.role,
+    branch_id: r.branch_id ?? null,
+    display_name: r.display_name,
+    username: r.username,
+    password_hash: r.password_hash,
+    session_version: r.session_version,
+    updated_at: r.updated_at,
+  };
+  if (includeOwnerEmail) {
+    return {
+      ...base,
+      owner_email: r.owner_email ?? null,
+    };
+  }
+  return base;
 }
 
 export async function loadAccountsFromStore(): Promise<{
   accounts: StoredAccountRecord[];
   persistence: 'supabase' | 'memory';
   schemaMissing: boolean;
+  permissionDenied: boolean;
+  keyIssue: 'anon_key' | 'missing_grant' | null;
 }> {
   const supabase = getSupabaseServerClient();
   if (supabase) {
-    const { data, error } = await supabase
+    const withEmail = await supabase
       .from('pos_accounts')
-      .select('id, role, branch_id, display_name, username, password_hash, session_version, updated_at')
+      .select(
+        'id, role, branch_id, display_name, username, owner_email, password_hash, session_version, updated_at'
+      )
       .order('id', { ascending: true });
 
-    if (!error) {
-      const rows = (data || []) as StoredAccountRecord[];
-      return { accounts: rows, persistence: 'supabase', schemaMissing: false };
+    if (!withEmail.error) {
+      const rows = (withEmail.data || []) as StoredAccountRecord[];
+      return {
+        accounts: rows,
+        persistence: 'supabase',
+        schemaMissing: false,
+        permissionDenied: false,
+        keyIssue: null,
+      };
     }
-    if (isMissingTableErr(error)) {
+
+    if (isPermissionDeniedErr(withEmail.error)) {
       const mem = Array.from(getMemoryAccounts().values());
-      return { accounts: mem, persistence: 'memory', schemaMissing: true };
+      return {
+        accounts: mem,
+        persistence: 'memory',
+        schemaMissing: false,
+        permissionDenied: true,
+        keyIssue: detectKeyIssue(),
+      };
+    }
+
+    if (isMissingColumnErr(withEmail.error)) {
+      const legacy = await supabase
+        .from('pos_accounts')
+        .select('id, role, branch_id, display_name, username, password_hash, session_version, updated_at')
+        .order('id', { ascending: true });
+      if (!legacy.error) {
+        const rows = (legacy.data || []) as StoredAccountRecord[];
+        return {
+          accounts: rows,
+          persistence: 'supabase',
+          schemaMissing: false,
+          permissionDenied: false,
+          keyIssue: null,
+        };
+      }
+      if (isPermissionDeniedErr(legacy.error)) {
+        const mem = Array.from(getMemoryAccounts().values());
+        return {
+          accounts: mem,
+          persistence: 'memory',
+          schemaMissing: false,
+          permissionDenied: true,
+          keyIssue: detectKeyIssue(),
+        };
+      }
+      if (isMissingTableErr(legacy.error)) {
+        const mem = Array.from(getMemoryAccounts().values());
+        return {
+          accounts: mem,
+          persistence: 'memory',
+          schemaMissing: true,
+          permissionDenied: false,
+          keyIssue: null,
+        };
+      }
+    }
+
+    if (isMissingTableErr(withEmail.error)) {
+      const mem = Array.from(getMemoryAccounts().values());
+      return {
+        accounts: mem,
+        persistence: 'memory',
+        schemaMissing: true,
+        permissionDenied: false,
+        keyIssue: null,
+      };
     }
   }
   const mem = Array.from(getMemoryAccounts().values());
-  return { accounts: mem, persistence: 'memory', schemaMissing: false };
+  return {
+    accounts: mem,
+    persistence: 'memory',
+    schemaMissing: false,
+    permissionDenied: false,
+    keyIssue: null,
+  };
 }
 
 export async function saveAccountsToStore(
   records: StoredAccountRecord[]
-): Promise<{ ok: boolean; persistence: 'supabase' | 'memory'; error?: string }> {
+): Promise<{
+  ok: boolean;
+  persistence: 'supabase' | 'memory';
+  schemaMissing?: boolean;
+  permissionDenied?: boolean;
+  keyIssue?: 'anon_key' | 'missing_grant' | null;
+  error?: string;
+}> {
   const supabase = getSupabaseServerClient();
   if (supabase) {
-    const { error } = await supabase.from('pos_accounts').upsert(records, { onConflict: 'id' });
-    if (!error) {
-      return { ok: true, persistence: 'supabase' };
+    // PostgREST requires EVERY object in an upsert array to have the exact same keys
+    const uniformWithEmail = records.map((r) => toUniformAccountRow(r, true));
+    const withEmail = await supabase
+      .from('pos_accounts')
+      .upsert(uniformWithEmail, { onConflict: 'id' });
+    if (!withEmail.error) {
+      const mem = getMemoryAccounts();
+      records.forEach((r) => mem.set(r.id, r));
+      return { ok: true, persistence: 'supabase', schemaMissing: false, permissionDenied: false, keyIssue: null };
     }
-    if (!isMissingTableErr(error)) {
-      return { ok: false, persistence: 'supabase', error: error.message };
+
+    if (isPermissionDeniedErr(withEmail.error)) {
+      const mem = getMemoryAccounts();
+      records.forEach((r) => mem.set(r.id, r));
+      return {
+        ok: true,
+        persistence: 'memory',
+        schemaMissing: false,
+        permissionDenied: true,
+        keyIssue: detectKeyIssue(),
+      };
     }
+
+    if (isMissingTableErr(withEmail.error)) {
+      const mem = getMemoryAccounts();
+      records.forEach((r) => mem.set(r.id, r));
+      return { ok: true, persistence: 'memory', schemaMissing: true, permissionDenied: false, keyIssue: null };
+    }
+
+    if (isMissingColumnErr(withEmail.error)) {
+      const uniformLegacy = records.map((r) => toUniformAccountRow(r, false));
+      const legacy = await supabase
+        .from('pos_accounts')
+        .upsert(uniformLegacy, { onConflict: 'id' });
+      if (!legacy.error) {
+        const mem = getMemoryAccounts();
+        records.forEach((r) => mem.set(r.id, r));
+        return { ok: true, persistence: 'supabase', schemaMissing: false, permissionDenied: false, keyIssue: null };
+      }
+      if (isPermissionDeniedErr(legacy.error)) {
+        const mem = getMemoryAccounts();
+        records.forEach((r) => mem.set(r.id, r));
+        return {
+          ok: true,
+          persistence: 'memory',
+          schemaMissing: false,
+          permissionDenied: true,
+          keyIssue: detectKeyIssue(),
+        };
+      }
+      if (isMissingTableErr(legacy.error)) {
+        const mem = getMemoryAccounts();
+        records.forEach((r) => mem.set(r.id, r));
+        return { ok: true, persistence: 'memory', schemaMissing: true, permissionDenied: false, keyIssue: null };
+      }
+      return { ok: false, persistence: 'supabase', error: `${legacy.error.code || 'DB'}: ${legacy.error.message}` };
+    }
+
+    return {
+      ok: false,
+      persistence: 'supabase',
+      error: `${withEmail.error.code || 'DB'}: ${withEmail.error.message}`,
+    };
   }
   const mem = getMemoryAccounts();
   records.forEach((r) => mem.set(r.id, r));
-  return { ok: true, persistence: 'memory' };
+  return { ok: true, persistence: 'memory', schemaMissing: false, permissionDenied: false, keyIssue: null };
+}
+
+export function createPlaceholderBranchRecord(
+  branchId: BranchId,
+  nowIso: string
+): StoredAccountRecord {
+  return {
+    id: branchId,
+    role: 'branch',
+    branch_id: branchId,
+    display_name: branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣',
+    username: branchId,
+    owner_email: null,
+    password_hash: 'disabled$not-set',
+    session_version: 1,
+    updated_at: nowIso,
+  };
 }
 
 export function extractBearerToken(req: NextRequest): string | null {

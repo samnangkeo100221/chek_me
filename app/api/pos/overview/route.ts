@@ -60,94 +60,115 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [tablesRes, foodsRes, ordersRes, receiptsRes] = await Promise.all([
-      supabase.from('pos_tables').select('branch_id, name'),
-      supabase.from('pos_foods').select('branch_id, id'),
-      supabase.from('pos_table_orders').select('branch_id, table_name, items'),
-      supabase
-        .from('pos_receipts')
-        .select('branch_id, id, invoice_no, timestamp, table_no, total_amount, total_profit, payment_method')
-        .order('timestamp', { ascending: false })
-        .limit(1000),
-    ]);
+    const branchResults = await Promise.all(
+      branchIds.map(async (branchId) => {
+        const [tablesRes, foodsRes, ordersRes, receiptsRes] = await Promise.all([
+          supabase.from('pos_tables').select('name').eq('branch_id', branchId),
+          supabase.from('pos_foods').select('id').eq('branch_id', branchId),
+          supabase.from('pos_table_orders').select('table_name, items').eq('branch_id', branchId),
+          supabase
+            .from('pos_receipts')
+            .select('id, invoice_no, timestamp, table_no, total_amount, total_profit, payment_method')
+            .eq('branch_id', branchId)
+            .order('timestamp', { ascending: false })
+            .limit(500),
+        ]);
+        const err = tablesRes.error || foodsRes.error || ordersRes.error || receiptsRes.error;
+        return { branchId, tablesRes, foodsRes, ordersRes, receiptsRes, err };
+      })
+    );
 
-    const firstErr = tablesRes.error || foodsRes.error || ordersRes.error || receiptsRes.error;
+    const firstErr = branchResults.find((r) => r.err)?.err || null;
     if (firstErr) {
+      const code = String((firstErr as { code?: string }).code || '');
+      const msg = String((firstErr as { message?: string }).message || '').toLowerCase();
+      const isAuthErr =
+        code === '42501' ||
+        code === 'PGRST301' ||
+        code === '401' ||
+        msg.includes('permission denied') ||
+        msg.includes('invalid api key');
       return NextResponse.json(
         {
           configured: true,
-          status: isMissingColumnOrTable(firstErr) ? 'schema_missing' : 'db_error',
+          status: isMissingColumnOrTable(firstErr)
+            ? 'schema_missing'
+            : isAuthErr
+            ? 'auth_error'
+            : 'db_error',
           branches: branchIds.map(buildEmptySummary),
         },
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }
 
-    const summaries = branchIds.map((branchId): BranchSummary => {
-      const base = buildEmptySummary(branchId);
-      const bTables = (tablesRes.data || []).filter((r) => r.branch_id === branchId);
-      const bFoods = (foodsRes.data || []).filter((r) => r.branch_id === branchId);
-      const bOrders = (ordersRes.data || []).filter((r) => r.branch_id === branchId);
-      const bReceipts = (receiptsRes.data || []).filter((r) => r.branch_id === branchId);
+    const summaries = branchResults.map(
+      ({ branchId, tablesRes, foodsRes, ordersRes, receiptsRes }): BranchSummary => {
+        const base = buildEmptySummary(branchId);
+        const bTables = tablesRes.data || [];
+        const bFoods = foodsRes.data || [];
+        const bOrders = ordersRes.data || [];
+        const bReceipts = receiptsRes.data || [];
 
-      let occupiedTables = 0;
-      let totalUnpaid = 0;
-      bOrders.forEach((row) => {
-        const items = Array.isArray(row.items) ? (row.items as OrderItem[]) : [];
-        if (items.length > 0) {
-          occupiedTables += 1;
-          totalUnpaid += items.reduce(
-            (sum, it) => sum + (Number(it.sellingPrice) || 0) * (Number(it.quantity) || 0),
-            0
-          );
-        }
-      });
+        let occupiedTables = 0;
+        let totalUnpaid = 0;
+        bOrders.forEach((row) => {
+          const items = Array.isArray(row.items) ? (row.items as OrderItem[]) : [];
+          if (items.length > 0) {
+            occupiedTables += 1;
+            totalUnpaid += items.reduce(
+              (sum, it) => sum + (Number(it.sellingPrice) || 0) * (Number(it.quantity) || 0),
+              0
+            );
+          }
+        });
 
-      let totalRevenue = 0;
-      let totalProfit = 0;
-      let todayRevenue = 0;
-      let todayProfit = 0;
-      let todayReceiptsCount = 0;
+        let totalRevenue = 0;
+        let totalProfit = 0;
+        let todayRevenue = 0;
+        let todayProfit = 0;
+        let todayReceiptsCount = 0;
 
-      bReceipts.forEach((r) => {
-        const amt = Number(r.total_amount) || 0;
-        const prof = Number(r.total_profit) || 0;
-        const ts = Number(r.timestamp) || 0;
-        totalRevenue += amt;
-        totalProfit += prof;
-        if (ts >= todayMs) {
-          todayRevenue += amt;
-          todayProfit += prof;
-          todayReceiptsCount += 1;
-        }
-      });
+        bReceipts.forEach((r) => {
+          const amt = Number(r.total_amount) || 0;
+          const prof = Number(r.total_profit) || 0;
+          const ts = Number(r.timestamp) || 0;
+          totalRevenue += amt;
+          totalProfit += prof;
+          if (ts >= todayMs) {
+            todayRevenue += amt;
+            todayProfit += prof;
+            todayReceiptsCount += 1;
+          }
+        });
 
-      return {
-        ...base,
-        tablesCount: bTables.length,
-        occupiedTables,
-        foodsCount: bFoods.length,
-        totalUnpaid,
-        receiptsCount: bReceipts.length,
-        todayReceiptsCount,
-        todayRevenue,
-        todayProfit,
-        totalRevenue,
-        totalProfit,
-        recentReceipts: bReceipts.slice(0, 12).map((r) => ({
-          id: String(r.id),
-          invoiceNo: String(r.invoice_no),
-          timestamp: Number(r.timestamp) || 0,
-          tableNo: String(r.table_no),
-          totalAmount: Number(r.total_amount) || 0,
-          totalProfit: Number(r.total_profit) || 0,
-          paymentMethod:
-            r.payment_method === 'khqr' || r.payment_method === 'card'
-              ? r.payment_method
-              : 'cash',
-        })),
-      };
-    });
+        return {
+          ...base,
+          tablesCount: bTables.length,
+          occupiedTables,
+          foodsCount: bFoods.length,
+          totalUnpaid,
+          receiptsCount: bReceipts.length,
+          todayReceiptsCount,
+          todayRevenue,
+          todayProfit,
+          totalRevenue,
+          totalProfit,
+          recentReceipts: bReceipts.slice(0, 12).map((r) => ({
+            id: String(r.id),
+            invoiceNo: String(r.invoice_no),
+            timestamp: Number(r.timestamp) || 0,
+            tableNo: String(r.table_no),
+            totalAmount: Number(r.total_amount) || 0,
+            totalProfit: Number(r.total_profit) || 0,
+            paymentMethod:
+              r.payment_method === 'khqr' || r.payment_method === 'card'
+                ? r.payment_method
+                : 'cash',
+          })),
+        };
+      }
+    );
 
     return NextResponse.json(
       {

@@ -22,6 +22,31 @@ export function isSupabaseConfigured(): boolean {
   return readSupabaseConfig() !== null;
 }
 
+/**
+ * Safely inspects the key prefix or JWT role claim (without ever logging/returning the key).
+ * Returns 'anon' if a browser/publishable key was mistakenly placed in SUPABASE_SERVICE_ROLE_KEY.
+ */
+export function getSupabaseKeyRole(): 'service_role' | 'anon' | 'unknown' | 'missing' {
+  const cfg = readSupabaseConfig();
+  if (!cfg) return 'missing';
+  const k = cfg.key;
+  if (k.startsWith('sb_publishable_')) return 'anon';
+  if (k.startsWith('sb_secret_')) return 'service_role';
+  const parts = k.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+        role?: unknown;
+      };
+      if (payload.role === 'service_role') return 'service_role';
+      if (payload.role === 'anon') return 'anon';
+    } catch {
+      return 'unknown';
+    }
+  }
+  return 'unknown';
+}
+
 export function getSupabaseServerClient(): SupabaseClient | null {
   const cfg = readSupabaseConfig();
   if (!cfg) return null;

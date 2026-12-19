@@ -25,114 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type { CloudSyncStatus } from '@/lib/pos-api';
-
-const SUPABASE_SCHEMA_SQL = `create table if not exists public.pos_accounts (
-  id text primary key check (id in ('owner', 'shop2', 'shop3')),
-  role text not null check (role in ('owner', 'branch')),
-  branch_id text check (branch_id is null or branch_id in ('shop2', 'shop3')),
-  display_name text not null,
-  username text not null unique,
-  password_hash text not null,
-  session_version integer not null default 1,
-  updated_at timestamptz not null default now()
-);
-create table if not exists public.pos_tables (
-  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
-  name text not null,
-  sort_order integer not null default 0,
-  created_at timestamptz not null default now(),
-  primary key (branch_id, name)
-);
-create table if not exists public.pos_foods (
-  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
-  id text not null,
-  name text not null,
-  category text not null default 'ផ្សេងៗ',
-  initial_letter text not null default '',
-  image text not null default '',
-  cost_price numeric(12, 2) not null default 0 check (cost_price >= 0),
-  selling_price numeric(12, 2) not null default 0 check (selling_price >= 0),
-  available boolean not null default true,
-  created_at bigint not null default (extract(epoch from now()) * 1000)::bigint,
-  updated_at timestamptz not null default now(),
-  primary key (branch_id, id)
-);
-create table if not exists public.pos_table_orders (
-  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
-  table_name text not null,
-  items jsonb not null default '[]'::jsonb,
-  updated_at timestamptz not null default now(),
-  primary key (branch_id, table_name)
-);
-create table if not exists public.pos_receipts (
-  branch_id text not null default 'shop2' check (branch_id in ('shop2', 'shop3')),
-  id text not null,
-  invoice_no text not null,
-  "timestamp" bigint not null,
-  table_no text not null,
-  items jsonb not null default '[]'::jsonb,
-  total_amount numeric(14, 2) not null default 0 check (total_amount >= 0),
-  total_cost numeric(14, 2) not null default 0 check (total_cost >= 0),
-  total_profit numeric(14, 2) not null default 0,
-  cash_received numeric(14, 2) not null default 0 check (cash_received >= 0),
-  change_amount numeric(14, 2) not null default 0 check (change_amount >= 0),
-  payment_method text not null default 'cash' check (payment_method in ('cash', 'khqr', 'card')),
-  notes text,
-  created_at timestamptz not null default now(),
-  primary key (branch_id, id)
-);
-alter table public.pos_tables add column if not exists branch_id text not null default 'shop2';
-alter table public.pos_foods add column if not exists branch_id text not null default 'shop2';
-alter table public.pos_table_orders add column if not exists branch_id text not null default 'shop2';
-alter table public.pos_receipts add column if not exists branch_id text not null default 'shop2';
-do $$
-declare pk_name text; pk_cols text[];
-begin
-  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
-  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
-  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
-  where c.conrelid = 'public.pos_tables'::regclass and c.contype = 'p' group by c.conname;
-  if pk_name is not null and pk_cols <> array['branch_id', 'name'] then
-    execute format('alter table public.pos_tables drop constraint %I', pk_name);
-    alter table public.pos_tables add primary key (branch_id, name);
-  end if;
-  pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
-  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
-  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
-  where c.conrelid = 'public.pos_foods'::regclass and c.contype = 'p' group by c.conname;
-  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
-    execute format('alter table public.pos_foods drop constraint %I', pk_name);
-    alter table public.pos_foods add primary key (branch_id, id);
-  end if;
-  pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
-  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
-  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
-  where c.conrelid = 'public.pos_table_orders'::regclass and c.contype = 'p' group by c.conname;
-  if pk_name is not null and pk_cols <> array['branch_id', 'table_name'] then
-    execute format('alter table public.pos_table_orders drop constraint %I', pk_name);
-    alter table public.pos_table_orders add primary key (branch_id, table_name);
-  end if;
-  pk_name := null; pk_cols := null;
-  select c.conname, array_agg(a.attname order by k.ord) into pk_name, pk_cols
-  from pg_constraint c join unnest(c.conkey) with ordinality as k(attnum, ord) on true
-  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k.attnum
-  where c.conrelid = 'public.pos_receipts'::regclass and c.contype = 'p' group by c.conname;
-  if pk_name is not null and pk_cols <> array['branch_id', 'id'] then
-    execute format('alter table public.pos_receipts drop constraint %I', pk_name);
-    alter table public.pos_receipts add primary key (branch_id, id);
-  end if;
-end $$;
-create index if not exists idx_pos_receipts_branch_ts on public.pos_receipts (branch_id, "timestamp" desc);
-create index if not exists idx_pos_foods_branch_created on public.pos_foods (branch_id, created_at desc);
-create index if not exists idx_pos_tables_branch_sort on public.pos_tables (branch_id, sort_order asc, created_at asc);
-create index if not exists idx_pos_accounts_username on public.pos_accounts (lower(username));
-alter table public.pos_accounts enable row level security;
-alter table public.pos_tables enable row level security;
-alter table public.pos_foods enable row level security;
-alter table public.pos_table_orders enable row level security;
-alter table public.pos_receipts enable row level security;`;
+import { SUPABASE_SCHEMA_SQL } from '@/lib/supabase-schema';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -153,6 +46,7 @@ interface SettingsModalProps {
   onAccountsUpdated?: (nextCurrent: PublicAccount, nextAll: PublicAccount[]) => void;
   onLogout?: () => void;
   activeBranchLabel?: string;
+  activeBranchId?: string | null;
 }
 
 export function getThemeIcon(mode: ThemeMode, className = 'w-4 h-4') {
@@ -187,6 +81,7 @@ export default function SettingsModal({
   onAccountsUpdated,
   onLogout,
   activeBranchLabel,
+  activeBranchId = null,
 }: SettingsModalProps) {
   const [copiedSql, setCopiedSql] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -304,8 +199,20 @@ export default function SettingsModal({
                 )}
               </div>
               <div>
-                <div className="text-sm font-bold" style={{ color: 'var(--t-text-primary)' }}>
-                  ទិន្នន័យអនឡាញ (Supabase Cloud Sync)
+                <div className="text-sm font-bold flex flex-wrap items-center gap-1.5" style={{ color: 'var(--t-text-primary)' }}>
+                  <span>ទិន្នន័យអនឡាញ (Supabase Cloud Sync)</span>
+                  <span
+                    className="text-[10px] px-2 py-0.5 rounded-md border font-bold"
+                    style={{
+                      backgroundColor: 'var(--t-accent-soft)',
+                      borderColor: 'var(--t-accent-soft-border)',
+                      color: 'var(--t-accent)',
+                    }}
+                  >
+                    {activeBranchId
+                      ? `គណនី៖ ${activeBranchLabel || activeBranchId} (${activeBranchId})`
+                      : 'សរុបម្ចាស់ (shop2 + shop3)'}
+                  </span>
                 </div>
                 <div className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text-muted)' }}>
                   {cloudStatus === 'connected'
@@ -322,7 +229,7 @@ export default function SettingsModal({
                     : cloudStatus === 'schema_missing'
                     ? 'ភ្ជាប់ Supabase បានហើយ! នៅខ្វះតែបង្កើតតារាង — ចុច «ចម្លង SQL» ទៅ Run ក្នុង Supabase SQL Editor។'
                     : cloudStatus === 'auth_error'
-                    ? 'កូនសោ SUPABASE_SERVICE_ROLE_KEY មិនត្រឹមត្រូវ ឬគ្មានសិទ្ធិ។'
+                    ? 'Supabase បដិសេធសិទ្ធិ (42501)៖ សូមពិនិត្យ SUPABASE_SERVICE_ROLE_KEY ថាជា service_role / secret key (មិនមែន anon) ហើយ Run SQL ថ្មីដែលមាន GRANT។'
                     : cloudStatus === 'db_error'
                     ? 'មិនអាចភ្ជាប់ទៅ Supabase បានទេ។ កំពុងប្រើទិន្នន័យក្នុងឧបករណ៍។'
                     : 'កំពុងរក្សាទុកក្នុងឧបករណ៍នេះ (មិនទាន់ដាក់ SUPABASE_URL / KEY)'}
@@ -359,7 +266,9 @@ export default function SettingsModal({
                   }}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                  <span>ទាញយក Supabase → Local</span>
+                  <span>
+                    {activeBranchId ? `ទាញយក (${activeBranchId}) → Local` : 'ទាញយកសរុប (២ ហាង)'}
+                  </span>
                 </button>
               )}
               {onSyncPush && cloudStatus === 'connected' && (
@@ -370,7 +279,7 @@ export default function SettingsModal({
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold theme-cta transition-all disabled:opacity-60"
                 >
                   <UploadCloud className="w-3.5 h-3.5" />
-                  <span>រក្សាទុក Local → Supabase</span>
+                  <span>{activeBranchId ? `រក្សាទុក Local → (${activeBranchId})` : 'រក្សាទុក Local → Supabase'}</span>
                 </button>
               )}
             </div>

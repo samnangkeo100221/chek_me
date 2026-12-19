@@ -9,6 +9,8 @@ export interface PublicAccount {
   branchId: BranchId | null;
   displayName: string;
   username: string;
+  email?: string | null;
+  hasPassword?: boolean;
 }
 
 export interface AuthSession {
@@ -45,7 +47,9 @@ export interface BranchSummary {
 }
 
 export interface AuthStatusResponse {
-  setupRequired: boolean;
+  ownerLinked: boolean;
   persistence: 'supabase' | 'memory';
   schemaMissing?: boolean;
+  permissionDenied?: boolean;
+  keyIssue?: 'anon_key' | 'missing_grant' | null;
 }
