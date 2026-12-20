@@ -3,12 +3,15 @@ import {
   createPlaceholderBranchRecord,
   hashPassword,
   isValidAccountId,
+  isValidEmail,
   isValidPassword,
   isValidUsername,
+  normalizeEmail,
   normalizeUsername,
   requireRequestAuth,
   sanitizeDisplayName,
   saveAccountsToStore,
+  signSessionToken,
   toPublicAccount,
   type StoredAccountRecord,
 } from '@/lib/auth-server';
@@ -55,6 +58,7 @@ export async function PATCH(req: NextRequest) {
     const body = (await req.json()) as {
       targetId?: unknown;
       displayName?: unknown;
+      email?: unknown;
       username?: unknown;
       newPassword?: unknown;
     };
@@ -73,25 +77,75 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'រកមិនឃើញគណនីនេះទេ។' }, { status: 404 });
     }
 
-    // Owner account itself uses Gmail login — only display name can be edited
+    // Owner account: allow updating display name, Gmail, and password (and refresh session token)
     if (target.role === 'owner') {
+      const currentEmail = (target.owner_email || target.username || '').trim().toLowerCase();
+      const nextEmail =
+        body?.email !== undefined ? normalizeEmail(body.email) : currentEmail;
+
+      if (!isValidEmail(nextEmail)) {
+        return NextResponse.json(
+          { error: 'ទម្រង់ Gmail មិនត្រឹមត្រូវទេ។ សូមបញ្ចូលដូចជា example@gmail.com' },
+          { status: 400 }
+        );
+      }
+
+      const emailConflict = auth.allAccounts.find(
+        (a) => a.id !== 'owner' && a.username.toLowerCase() === nextEmail
+      );
+      if (emailConflict) {
+        return NextResponse.json(
+          { error: 'Gmail នេះត្រូវបានប្រើដោយគណនីផ្សេងរួចហើយ។' },
+          { status: 409 }
+        );
+      }
+
+      const emailChanged = nextEmail !== currentEmail;
+      const hasNewOwnerPassword =
+        typeof body?.newPassword === 'string' && body.newPassword.length > 0;
+      let nextOwnerPasswordHash = target.password_hash;
+      let nextOwnerVersion = target.session_version;
+
+      if (hasNewOwnerPassword) {
+        if (!isValidPassword(body.newPassword)) {
+          return NextResponse.json(
+            { error: 'លេខសម្ងាត់ថ្មីត្រូវមានយ៉ាងតិច ៤ តួអក្សរ។' },
+            { status: 400 }
+          );
+        }
+        nextOwnerPasswordHash = hashPassword(body.newPassword);
+        nextOwnerVersion += 1;
+      } else if (emailChanged) {
+        nextOwnerVersion += 1;
+      }
+
       const updatedOwner: StoredAccountRecord = {
         ...target,
         display_name:
           body?.displayName !== undefined
             ? sanitizeDisplayName(body.displayName, target.display_name)
             : target.display_name,
+        username: nextEmail,
+        owner_email: nextEmail,
+        password_hash: nextOwnerPasswordHash,
+        session_version: nextOwnerVersion,
         updated_at: nowIso,
       };
       const saved = await saveAccountsToStore([updatedOwner]);
       if (!saved.ok) {
-        return NextResponse.json({ error: 'មិនអាចកែប្រែឈ្មោះម្ចាស់បានទេ។' }, { status: 500 });
+        return NextResponse.json(
+          { error: 'មិនអាចកែប្រែព័ត៌មានគណនីម្ចាស់បានទេ។' },
+          { status: 500 }
+        );
       }
       const nextAll = auth.allAccounts.map((a) => (a.id === 'owner' ? updatedOwner : a));
+      const refreshed =
+        hasNewOwnerPassword || emailChanged ? signSessionToken(updatedOwner) : null;
       return NextResponse.json({
         ok: true,
         account: toPublicAccount(updatedOwner),
         accounts: nextAll.map(toPublicAccount),
+        ...(refreshed ? { token: refreshed.token, expiresAt: refreshed.expiresAt } : {}),
         persistence: saved.persistence,
       });
     }

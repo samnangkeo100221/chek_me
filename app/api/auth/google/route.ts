@@ -34,8 +34,7 @@ export async function POST(req: NextRequest) {
 
     const { accounts, persistence } = await loadAccountsFromStore();
     const existingOwner = accounts.find((a) => a.id === 'owner');
-    const configuredEnvEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
-    const authorizedEmail = configuredEnvEmail || getLinkedOwnerEmail(existingOwner);
+    const authorizedEmail = getLinkedOwnerEmail(existingOwner);
 
     // If an owner Gmail is already configured/linked, strictly reject any other Gmail
     if (authorizedEmail && verified.email !== authorizedEmail) {

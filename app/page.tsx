@@ -6,6 +6,7 @@ import { THEME_STORAGE_KEY, applyThemeToDocument, getSavedThemeMode } from '@/li
 import type {
   AuthSession,
   BranchId,
+  BranchOption,
   BranchSummary,
   OwnerBranchView,
   PublicAccount,
@@ -134,6 +135,10 @@ export default function HomePage() {
   const [authSchemaMissing, setAuthSchemaMissing] = useState(false);
   const [authPermissionDenied, setAuthPermissionDenied] = useState(false);
   const [authKeyIssue, setAuthKeyIssue] = useState<'anon_key' | 'missing_grant' | null>(null);
+  const [branchOptions, setBranchOptions] = useState<BranchOption[]>([
+    { id: 'shop2', displayName: 'ហាងទី២' },
+    { id: 'shop3', displayName: 'ហាងទី៣' },
+  ]);
   const [currentAccount, setCurrentAccount] = useState<PublicAccount | null>(null);
   const [allAccounts, setAllAccounts] = useState<PublicAccount[]>([]);
 
@@ -202,6 +207,9 @@ export default function HomePage() {
         setAuthSchemaMissing(Boolean(status.schemaMissing));
         setAuthPermissionDenied(Boolean(status.permissionDenied));
         setAuthKeyIssue(status.keyIssue || null);
+        if (Array.isArray(status.branches) && status.branches.length > 0) {
+          setBranchOptions(status.branches);
+        }
       })
       .catch(() => {
         if (!cancelled) {
@@ -917,6 +925,7 @@ export default function HomePage() {
       <LoginScreen
         ownerLinked={ownerLinked}
         persistence={authPersistence}
+        branches={branchOptions}
         schemaMissing={authSchemaMissing}
         permissionDenied={authPermissionDenied}
         keyIssue={authKeyIssue}
@@ -1098,6 +1107,14 @@ export default function HomePage() {
         onAccountsUpdated={(nextCurr, nextAll) => {
           setCurrentAccount(nextCurr);
           setAllAccounts(nextAll);
+          const updatedBranches: BranchOption[] = (['shop2', 'shop3'] as const).map((branchId) => {
+            const found = nextAll.find((a) => a.id === branchId);
+            return {
+              id: branchId,
+              displayName: found?.displayName || (branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'),
+            };
+          });
+          setBranchOptions(updatedBranches);
         }}
         onLogout={handleLogout}
         activeBranchLabel={activeBranchLabel || currentAccount.displayName}

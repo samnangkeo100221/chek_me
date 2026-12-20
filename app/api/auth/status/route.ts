@@ -9,10 +9,18 @@ export async function GET() {
       await loadAccountsFromStore();
     const owner = accounts.find((a) => a.id === 'owner');
     const ownerLinked = Boolean(getLinkedOwnerEmail(owner));
+    const branches = (['shop2', 'shop3'] as const).map((branchId) => {
+      const found = accounts.find((a) => a.id === branchId);
+      return {
+        id: branchId,
+        displayName: found?.display_name || (branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣'),
+      };
+    });
     return NextResponse.json(
       {
         ownerLinked,
         persistence,
+        branches,
         schemaMissing,
         permissionDenied,
         keyIssue,
@@ -24,6 +32,10 @@ export async function GET() {
       {
         ownerLinked: false,
         persistence: 'memory',
+        branches: [
+          { id: 'shop2', displayName: 'ហាងទី២' },
+          { id: 'shop3', displayName: 'ហាងទី៣' },
+        ],
         schemaMissing: false,
         permissionDenied: false,
         keyIssue: null,

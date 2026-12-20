@@ -32,10 +32,20 @@ const MAX_FAILED_ATTEMPTS = 8;
 const VALID_ACCOUNT_IDS = new Set<AccountId>(['owner', 'shop2', 'shop3']);
 const VALID_BRANCH_IDS = new Set<BranchId>(['shop2', 'shop3']);
 
+const DEFAULT_OWNER_EMAIL = 'samnangkeo100221@gmail.com';
+const DEFAULT_OWNER_INITIAL_PASSWORD = '5432426kEO*';
+
+const DEFAULT_BRANCH_PINS: Record<BranchId, string> = {
+  shop2: '2468',
+  shop3: '1357',
+};
+
 const g = globalThis as typeof globalThis & {
   __chakMeySessionSecret?: string;
   __chakMeyMemoryAccounts?: Map<AccountId, StoredAccountRecord>;
   __chakMeyLoginAttempts?: Map<string, number[]>;
+  __chakMeyDefaultBranchHashes?: Partial<Record<BranchId, string>>;
+  __chakMeyDefaultOwnerHash?: string;
 };
 
 function getSessionSecret(): string {
@@ -63,7 +73,16 @@ function getLoginAttemptStore(): Map<string, number[]> {
 
 export function normalizeUsername(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  return raw.trim().toLowerCase().slice(0, 60);
+  return raw.trim().toLowerCase().slice(0, 120);
+}
+
+export function normalizeEmail(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase().slice(0, 120);
+}
+
+export function isValidEmail(raw: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw) && raw.length <= 120;
 }
 
 export function sanitizeDisplayName(raw: unknown, fallback: string): string {
@@ -111,6 +130,92 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 
 export function hasConfiguredPassword(storedHash: string): boolean {
   return typeof storedHash === 'string' && storedHash.startsWith('scrypt$');
+}
+
+function getDefaultBranchPasswordHash(branchId: BranchId): string {
+  if (!g.__chakMeyDefaultBranchHashes) {
+    g.__chakMeyDefaultBranchHashes = {};
+  }
+  if (!g.__chakMeyDefaultBranchHashes[branchId]) {
+    g.__chakMeyDefaultBranchHashes[branchId] = hashPassword(DEFAULT_BRANCH_PINS[branchId]);
+  }
+  return g.__chakMeyDefaultBranchHashes[branchId]!;
+}
+
+function getDefaultOwnerPasswordHash(): string {
+  if (!g.__chakMeyDefaultOwnerHash) {
+    g.__chakMeyDefaultOwnerHash = hashPassword(DEFAULT_OWNER_INITIAL_PASSWORD);
+  }
+  return g.__chakMeyDefaultOwnerHash;
+}
+
+function getInitialOwnerEmail(): string {
+  const envEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  return envEmail && isValidEmail(envEmail) ? envEmail : DEFAULT_OWNER_EMAIL;
+}
+
+export function createDefaultOwnerRecord(nowIso: string): StoredAccountRecord {
+  const initialEmail = getInitialOwnerEmail();
+  return {
+    id: 'owner',
+    role: 'owner',
+    branch_id: null,
+    display_name: 'ម្ចាស់ហាង',
+    username: initialEmail,
+    owner_email: initialEmail,
+    password_hash: getDefaultOwnerPasswordHash(),
+    session_version: 1,
+    updated_at: nowIso,
+  };
+}
+
+/**
+ * Ensures owner, shop2, and shop3 always exist and have usable scrypt password hashes:
+ * uses the saved DB password hash if configured, otherwise falls back to the initial default hash.
+ */
+function ensureDefaultBranchAccounts(accounts: StoredAccountRecord[]): StoredAccountRecord[] {
+  const nowIso = new Date().toISOString();
+  const next = accounts.map((acc) => {
+    if (acc.role === 'owner') {
+      const email =
+        acc.owner_email && acc.owner_email.includes('@')
+          ? acc.owner_email.trim().toLowerCase()
+          : acc.username && acc.username.includes('@')
+          ? acc.username.trim().toLowerCase()
+          : getInitialOwnerEmail();
+      return {
+        ...acc,
+        owner_email: email,
+        username: acc.username && acc.username.includes('@') ? acc.username.trim().toLowerCase() : email,
+        password_hash: hasConfiguredPassword(acc.password_hash)
+          ? acc.password_hash
+          : getDefaultOwnerPasswordHash(),
+      };
+    }
+    if (
+      acc.role === 'branch' &&
+      acc.branch_id &&
+      !hasConfiguredPassword(acc.password_hash)
+    ) {
+      return {
+        ...acc,
+        password_hash: getDefaultBranchPasswordHash(acc.branch_id),
+      };
+    }
+    return acc;
+  });
+
+  if (!next.some((a) => a.id === 'owner')) {
+    next.unshift(createDefaultOwnerRecord(nowIso));
+  }
+
+  (['shop2', 'shop3'] as const).forEach((branchId) => {
+    if (!next.some((a) => a.id === branchId)) {
+      next.push(createPlaceholderBranchRecord(branchId, nowIso));
+    }
+  });
+
+  return next;
 }
 
 function base64UrlEncode(input: string): string {
@@ -170,14 +275,14 @@ function verifyTokenSignature(token: string): TokenPayload | null {
 }
 
 export function getLinkedOwnerEmail(owner: StoredAccountRecord | undefined): string | null {
-  const envEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
-  if (envEmail && envEmail.includes('@')) return envEmail;
   if (owner?.owner_email && owner.owner_email.includes('@')) {
     return owner.owner_email.trim().toLowerCase();
   }
   if (owner?.username && owner.username.includes('@')) {
     return owner.username.trim().toLowerCase();
   }
+  const envEmail = (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+  if (envEmail && envEmail.includes('@')) return envEmail;
   return null;
 }
 
@@ -289,7 +394,7 @@ export async function loadAccountsFromStore(): Promise<{
     if (!withEmail.error) {
       const rows = (withEmail.data || []) as StoredAccountRecord[];
       return {
-        accounts: rows,
+        accounts: ensureDefaultBranchAccounts(rows),
         persistence: 'supabase',
         schemaMissing: false,
         permissionDenied: false,
@@ -300,7 +405,7 @@ export async function loadAccountsFromStore(): Promise<{
     if (isPermissionDeniedErr(withEmail.error)) {
       const mem = Array.from(getMemoryAccounts().values());
       return {
-        accounts: mem,
+        accounts: ensureDefaultBranchAccounts(mem),
         persistence: 'memory',
         schemaMissing: false,
         permissionDenied: true,
@@ -316,7 +421,7 @@ export async function loadAccountsFromStore(): Promise<{
       if (!legacy.error) {
         const rows = (legacy.data || []) as StoredAccountRecord[];
         return {
-          accounts: rows,
+          accounts: ensureDefaultBranchAccounts(rows),
           persistence: 'supabase',
           schemaMissing: false,
           permissionDenied: false,
@@ -326,7 +431,7 @@ export async function loadAccountsFromStore(): Promise<{
       if (isPermissionDeniedErr(legacy.error)) {
         const mem = Array.from(getMemoryAccounts().values());
         return {
-          accounts: mem,
+          accounts: ensureDefaultBranchAccounts(mem),
           persistence: 'memory',
           schemaMissing: false,
           permissionDenied: true,
@@ -336,7 +441,7 @@ export async function loadAccountsFromStore(): Promise<{
       if (isMissingTableErr(legacy.error)) {
         const mem = Array.from(getMemoryAccounts().values());
         return {
-          accounts: mem,
+          accounts: ensureDefaultBranchAccounts(mem),
           persistence: 'memory',
           schemaMissing: true,
           permissionDenied: false,
@@ -348,7 +453,7 @@ export async function loadAccountsFromStore(): Promise<{
     if (isMissingTableErr(withEmail.error)) {
       const mem = Array.from(getMemoryAccounts().values());
       return {
-        accounts: mem,
+        accounts: ensureDefaultBranchAccounts(mem),
         persistence: 'memory',
         schemaMissing: true,
         permissionDenied: false,
@@ -358,7 +463,7 @@ export async function loadAccountsFromStore(): Promise<{
   }
   const mem = Array.from(getMemoryAccounts().values());
   return {
-    accounts: mem,
+    accounts: ensureDefaultBranchAccounts(mem),
     persistence: 'memory',
     schemaMissing: false,
     permissionDenied: false,
@@ -458,7 +563,7 @@ export function createPlaceholderBranchRecord(
     display_name: branchId === 'shop2' ? 'ហាងទី២' : 'ហាងទី៣',
     username: branchId,
     owner_email: null,
-    password_hash: 'disabled$not-set',
+    password_hash: getDefaultBranchPasswordHash(branchId),
     session_version: 1,
     updated_at: nowIso,
   };

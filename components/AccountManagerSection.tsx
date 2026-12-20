@@ -25,6 +25,7 @@ interface AccountManagerSectionProps {
 interface DraftState {
   displayName: string;
   username: string;
+  email: string;
   newPassword: string;
 }
 
@@ -39,6 +40,7 @@ export default function AccountManagerSection({
       map[a.id] = {
         displayName: a.displayName,
         username: a.username,
+        email: a.email || a.username,
         newPassword: '',
       };
     });
@@ -89,7 +91,7 @@ export default function AccountManagerSection({
     setDrafts((prev) => ({
       ...prev,
       [id]: {
-        ...(prev[id] || { displayName: '', username: '', newPassword: '' }),
+        ...(prev[id] || { displayName: '', username: '', email: '', newPassword: '' }),
         [field]: value,
       },
     }));
@@ -99,6 +101,7 @@ export default function AccountManagerSection({
     const draft = drafts[target.id] || {
       displayName: target.displayName,
       username: target.username,
+      email: target.email || target.username,
       newPassword: '',
     };
     setSavingId(target.id);
@@ -114,6 +117,8 @@ export default function AccountManagerSection({
           ? {
               targetId: target.id,
               displayName: draft.displayName.trim(),
+              email: draft.email.trim(),
+              ...(draft.newPassword ? { newPassword: draft.newPassword } : {}),
             }
           : {
               targetId: target.id,
@@ -132,6 +137,7 @@ export default function AccountManagerSection({
           [target.id]: {
             displayName: updated?.displayName || draft.displayName,
             username: updated?.username || draft.username,
+            email: updated?.email || updated?.username || draft.email,
             newPassword: '',
           },
         }));
@@ -180,7 +186,7 @@ export default function AccountManagerSection({
               គ្រប់គ្រងគណនី (ម្ចាស់ហាងតែម្នាក់គត់)
             </div>
             <div className="text-[11px]" style={{ color: 'var(--t-text-muted)' }}>
-              ម្ចាស់ចូលដោយ Gmail · កំណត់ & កែប្រែឈ្មោះ/លេខសម្ងាត់ហាងទី២ និងទី៣
+              កែប្រែ Gmail/លេខសម្ងាត់ម្ចាស់ និងឈ្មោះ/លេខសម្ងាត់ហាងទី២ និងទី៣
             </div>
           </div>
         </div>
@@ -204,6 +210,7 @@ export default function AccountManagerSection({
           const draft = drafts[acc.id] || {
             displayName: acc.displayName,
             username: acc.username,
+            email: acc.email || acc.username,
             newPassword: '',
           };
           const isOwner = acc.role === 'owner';
@@ -273,17 +280,38 @@ export default function AccountManagerSection({
                       color: 'var(--t-text-primary)',
                     }}
                   />
-                  <div
-                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 truncate"
-                    style={{
-                      backgroundColor: 'var(--t-surface-nested)',
-                      borderColor: 'var(--t-border)',
-                      color: 'var(--t-text-secondary)',
-                    }}
-                  >
-                    <Mail className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--t-accent)' }} />
-                    <span className="truncate">{acc.email || acc.username}</span>
+                  <div className="relative">
+                    <Mail
+                      className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      style={{ color: 'var(--t-accent)' }}
+                    />
+                    <input
+                      type="email"
+                      autoComplete="email"
+                      value={draft.email}
+                      onChange={(e) => handleFieldChange(acc.id, 'email', e.target.value)}
+                      placeholder="Gmail ម្ចាស់ហាង"
+                      className="w-full rounded-lg border pl-8 pr-2.5 py-1.5 text-xs font-semibold focus:outline-none"
+                      style={{
+                        backgroundColor: 'var(--t-surface-inset)',
+                        borderColor: 'var(--t-border-strong)',
+                        color: 'var(--t-text-primary)',
+                      }}
+                    />
                   </div>
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={draft.newPassword}
+                    onChange={(e) => handleFieldChange(acc.id, 'newPassword', e.target.value)}
+                    placeholder="លេខសម្ងាត់ថ្មីម្ចាស់ (ទុកទទេបើមិនប្ដូរ)"
+                    className="rounded-lg border px-2.5 py-1.5 text-xs font-semibold focus:outline-none sm:col-span-2"
+                    style={{
+                      backgroundColor: 'var(--t-surface-inset)',
+                      borderColor: 'var(--t-border-strong)',
+                      color: 'var(--t-text-primary)',
+                    }}
+                  />
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

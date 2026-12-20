@@ -96,6 +96,64 @@ export async function loginOwnerWithGoogle(
   };
 }
 
+export async function loginOwnerWithPassword(
+  email: string,
+  password: string
+): Promise<{ session?: AuthSession; error?: string }> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ loginType: 'owner', email, password }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<AuthSession> & {
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.account) {
+    return {
+      error: data.error || 'Gmail ឬលេខសម្ងាត់ម្ចាស់ហាងមិនត្រឹមត្រូវ។',
+    };
+  }
+  setClientAuthToken(data.token);
+  return {
+    session: {
+      token: data.token,
+      account: data.account,
+      accounts: data.accounts || [data.account],
+      persistence: data.persistence || 'memory',
+      expiresAt: data.expiresAt || Date.now() + 86400000,
+    },
+  };
+}
+
+export async function loginWithBranch(
+  branchId: BranchId,
+  password: string
+): Promise<{ session?: AuthSession; error?: string }> {
+  const res = await fetch('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ branchId, password }),
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<AuthSession> & {
+    error?: string;
+  };
+  if (!res.ok || !data.token || !data.account) {
+    return {
+      error: data.error || 'លេខសម្ងាត់មិនត្រឹមត្រូវ។',
+    };
+  }
+  setClientAuthToken(data.token);
+  return {
+    session: {
+      token: data.token,
+      account: data.account,
+      accounts: data.accounts || [data.account],
+      persistence: data.persistence || 'memory',
+      expiresAt: data.expiresAt || Date.now() + 86400000,
+    },
+  };
+}
+
 export async function loginWithCredentials(
   username: string,
   password: string
@@ -128,6 +186,7 @@ export async function loginWithCredentials(
 export async function updateAccountCredentials(payload: {
   targetId: AccountId;
   displayName?: string;
+  email?: string;
   username?: string;
   newPassword?: string;
   currentPassword?: string;

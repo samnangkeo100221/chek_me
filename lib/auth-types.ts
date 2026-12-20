@@ -46,9 +46,15 @@ export interface BranchSummary {
   }>;
 }
 
+export interface BranchOption {
+  id: BranchId;
+  displayName: string;
+}
+
 export interface AuthStatusResponse {
   ownerLinked: boolean;
   persistence: 'supabase' | 'memory';
+  branches?: BranchOption[];
   schemaMissing?: boolean;
   permissionDenied?: boolean;
   keyIssue?: 'anon_key' | 'missing_grant' | null;
