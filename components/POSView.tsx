@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { FoodItem, OrderItem, SaleReceipt } from '@/lib/types';
 import { KHR_PER_USD, formatKHR, formatUSD } from '@/lib/data';
 import ConfirmDialog from './ConfirmDialog';
@@ -1316,64 +1317,92 @@ export default function POSView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-800/80">
-                    {currentTableOrders.map((item, idx) => (
-                      <tr
-                        key={item.itemId}
-                        className={`hover:bg-neutral-800/40 transition-colors ${
-                          activeFood?.id === item.itemId ? 'bg-amber-500/10' : ''
-                        }`}
-                      >
-                        <td className="py-2 px-2.5 text-neutral-500 font-mono text-[11px]">
-                          {idx + 1}
-                        </td>
-                        <td className="py-2 px-2">
-                          <div className="font-medium text-neutral-200">{item.name}</div>
-                          {item.note && (
-                            <div className="text-[10px] text-amber-400/90">*{item.note}</div>
-                          )}
-                        </td>
-                        <td className="py-2 px-2 text-center font-bold tabular-nums text-neutral-100">
-                          {item.quantity}
-                        </td>
-                        <td className="py-2 px-2 text-right tabular-nums text-neutral-400">
-                          <div>{formatKHR(item.sellingPrice)}</div>
-                          {(() => {
-                            const orig = foodItems.find((f) => f.id === item.itemId);
-                            if (orig && orig.sellingPrice !== item.sellingPrice) {
-                              return (
-                                <span className="text-[9px] text-amber-400 font-semibold">
-                                  កែតម្លៃ
-                                </span>
-                              );
-                            }
-                            return null;
-                          })()}
-                        </td>
-                        <td className="py-2 px-2 text-right font-semibold tabular-nums text-neutral-100">
-                          {formatKHR(item.sellingPrice * item.quantity)}
-                        </td>
-                        <td className="py-2 px-2.5 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleEditBillItem(item)}
-                              className="p-1 rounded text-neutral-400 hover:text-amber-400 hover:bg-neutral-800 transition-colors"
-                              title="កែប្រែ"
+                    <AnimatePresence initial={false}>
+                      {currentTableOrders.map((item, idx) => (
+                        <motion.tr
+                          key={`${currentTable}-${item.itemId}`}
+                          layout="position"
+                          initial={{ opacity: 0, y: -10, scale: 0.98 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, x: 18, transition: { duration: 0.16, ease: 'easeIn' } }}
+                          transition={{
+                            opacity: { duration: 0.2, ease: 'easeOut' },
+                            y: { type: 'spring', stiffness: 460, damping: 32 },
+                            scale: { duration: 0.18, ease: 'easeOut' },
+                            layout: { duration: 0.18, ease: 'easeOut' },
+                          }}
+                          className={`hover:bg-neutral-800/40 transition-colors ${
+                            activeFood?.id === item.itemId ? 'bg-amber-500/10' : ''
+                          }`}
+                        >
+                          <td className="py-2 px-2.5 text-neutral-500 font-mono text-[11px]">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2 px-2">
+                            <div className="font-medium text-neutral-200">{item.name}</div>
+                            {item.note && (
+                              <div className="text-[10px] text-amber-400/90">*{item.note}</div>
+                            )}
+                          </td>
+                          <td className="py-2 px-2 text-center font-bold tabular-nums text-neutral-100">
+                            <motion.span
+                              key={item.quantity}
+                              initial={{ scale: 1.3, opacity: 0.7 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={{ duration: 0.22, ease: 'easeOut' }}
+                              className="inline-block"
                             >
-                              <Edit2 className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBillItem(item.itemId)}
-                              className="p-1 rounded text-neutral-400 hover:text-red-400 hover:bg-neutral-800 transition-colors"
-                              title="លុប"
+                              {item.quantity}
+                            </motion.span>
+                          </td>
+                          <td className="py-2 px-2 text-right tabular-nums text-neutral-400">
+                            <div>{formatKHR(item.sellingPrice)}</div>
+                            {(() => {
+                              const orig = foodItems.find((f) => f.id === item.itemId);
+                              if (orig && orig.sellingPrice !== item.sellingPrice) {
+                                return (
+                                  <span className="text-[9px] text-amber-400 font-semibold">
+                                    កែតម្លៃ
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
+                          </td>
+                          <td className="py-2 px-2 text-right font-semibold tabular-nums text-neutral-100">
+                            <motion.span
+                              key={item.sellingPrice * item.quantity}
+                              initial={{ opacity: 0.65, y: -3 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ duration: 0.18, ease: 'easeOut' }}
+                              className="inline-block"
                             >
-                              <Trash2 className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {formatKHR(item.sellingPrice * item.quantity)}
+                            </motion.span>
+                          </td>
+                          <td className="py-2 px-2.5 text-center">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleEditBillItem(item)}
+                                className="p-1 rounded text-neutral-400 hover:text-amber-400 hover:bg-neutral-800 transition-colors"
+                                title="កែប្រែ"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteBillItem(item.itemId)}
+                                className="p-1 rounded text-neutral-400 hover:text-red-400 hover:bg-neutral-800 transition-colors"
+                                title="លុប"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        </motion.tr>
+                      ))}
+                    </AnimatePresence>
                   </tbody>
                 </table>
               )}
