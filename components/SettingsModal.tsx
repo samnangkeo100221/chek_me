@@ -47,6 +47,9 @@ interface SettingsModalProps {
   onLogout?: () => void;
   activeBranchLabel?: string;
   activeBranchId?: string | null;
+  pendingSyncCount?: number;
+  isFlushingQueue?: boolean;
+  onRetryQueue?: () => void;
 }
 
 export function getThemeIcon(mode: ThemeMode, className = 'w-4 h-4') {
@@ -82,6 +85,9 @@ export default function SettingsModal({
   onLogout,
   activeBranchLabel,
   activeBranchId = null,
+  pendingSyncCount = 0,
+  isFlushingQueue = false,
+  onRetryQueue,
 }: SettingsModalProps) {
   const [copiedSql, setCopiedSql] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -288,6 +294,36 @@ export default function SettingsModal({
           <p className="text-[11px]" style={{ color: 'var(--t-text-muted)' }}>
             * គ្មានទិន្នន័យស្ទួន៖ ទិន្នន័យដែលមាន ID ដូចគ្នានឹងត្រូវអាប់ដេត ហើយទិន្នន័យដែលលុបនឹងត្រូវលុបដូចគ្នា (សួរបញ្ជាក់ជានិច្ច)។
           </p>
+
+          {pendingSyncCount > 0 && (
+            <div
+              className="flex items-center justify-between gap-2 text-[11px] font-semibold px-2.5 py-2 rounded-lg border"
+              style={{
+                backgroundColor: 'var(--t-amber-soft)',
+                borderColor: 'var(--t-amber-border)',
+                color: 'var(--t-amber-text)',
+              }}
+            >
+              <span>
+                មានប្រតិបត្តិការរង់ចាំ Sync (Offline Queue)៖ {pendingSyncCount} ធាតុ
+              </span>
+              {onRetryQueue && (
+                <button
+                  type="button"
+                  disabled={isFlushingQueue}
+                  onClick={onRetryQueue}
+                  className="px-2.5 py-1 rounded-lg border text-[10px] font-bold shrink-0 disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--t-surface-card)',
+                    borderColor: 'var(--t-amber-border)',
+                    color: 'var(--t-text-primary)',
+                  }}
+                >
+                  {isFlushingQueue ? 'កំពុង Sync...' : 'Sync ឥឡូវ'}
+                </button>
+              )}
+            </div>
+          )}
 
           {syncFeedback && (
             <div

@@ -36,20 +36,27 @@ export default function OwnerOverview({
     (acc, b) => ({
       todayRevenue: acc.todayRevenue + b.todayRevenue,
       todayProfit: acc.todayProfit + b.todayProfit,
+      todayExpenses: acc.todayExpenses + (b.todayExpenses || 0),
+      todayNetProfit:
+        acc.todayNetProfit + (b.todayNetProfit ?? b.todayProfit - (b.todayExpenses || 0)),
       todayReceipts: acc.todayReceipts + b.todayReceiptsCount,
       occupiedTables: acc.occupiedTables + b.occupiedTables,
       totalUnpaid: acc.totalUnpaid + b.totalUnpaid,
       totalRevenue: acc.totalRevenue + b.totalRevenue,
       totalProfit: acc.totalProfit + b.totalProfit,
+      totalExpenses: acc.totalExpenses + (b.totalExpenses || 0),
     }),
     {
       todayRevenue: 0,
       todayProfit: 0,
+      todayExpenses: 0,
+      todayNetProfit: 0,
       todayReceipts: 0,
       occupiedTables: 0,
       totalUnpaid: 0,
       totalRevenue: 0,
       totalProfit: 0,
+      totalExpenses: 0,
     }
   );
 
@@ -156,14 +163,15 @@ export default function OwnerOverview({
           }}
         >
           <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--t-text-muted)' }}>
-            <span>ចំណេញថ្ងៃនេះ (សរុប)</span>
+            <span>ចំណេញសុទ្ធពិតថ្ងៃនេះ</span>
             <TrendingUp className="w-4 h-4" style={{ color: 'var(--t-emerald-text)' }} />
           </div>
           <div className="text-lg font-extrabold tabular-nums" style={{ color: 'var(--t-emerald-text)' }}>
-            {formatKHR(combined.todayProfit)}
+            {formatKHR(combined.todayNetProfit)}
           </div>
           <div className="text-[11px] font-semibold" style={{ color: 'var(--t-text-muted)' }}>
-            {formatUSD(combined.todayProfit)}
+            ដុល {formatKHR(combined.todayProfit)}
+            {combined.todayExpenses > 0 ? ` · ចំណាយ -${formatKHR(combined.todayExpenses)}` : ''}
           </div>
         </div>
 
@@ -302,10 +310,15 @@ export default function OwnerOverview({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] pt-2 border-t" style={{ borderColor: 'var(--t-border)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-2 border-t" style={{ borderColor: 'var(--t-border)' }}>
                 <span style={{ color: 'var(--t-text-muted)' }}>
                   វិក្កយបត្រសរុប៖ <strong style={{ color: 'var(--t-text-primary)' }}>{branch.receiptsCount}</strong>
                 </span>
+                {(branch.todayExpenses || 0) > 0 && (
+                  <span style={{ color: 'var(--t-text-muted)' }}>
+                    ចំណាយថ្ងៃនេះ៖ <strong className="text-red-400">-{formatKHR(branch.todayExpenses || 0)}</strong>
+                  </span>
+                )}
                 <span style={{ color: 'var(--t-text-muted)' }}>
                   សរុប៖ <strong style={{ color: 'var(--t-text-primary)' }}>{formatKHR(branch.totalRevenue)}</strong>
                 </span>

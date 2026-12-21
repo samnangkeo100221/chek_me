@@ -13,6 +13,15 @@ export const DEFAULT_CATEGORIES = [
   'បង្អែម',
 ];
 
+export const EXPENSE_CATEGORIES = [
+  'គ្រឿងផ្សំ / បន្លែសាច់',
+  'ទឹកកក / ភេសជ្ជៈ',
+  'ហ្គាស / ភ្លើង / ទឹក',
+  'ប្រាក់ខែបុគ្គលិក',
+  'ជួលតូប / កន្លែង',
+  'ផ្សេងៗ',
+];
+
 // Helper to extract first Khmer / alphanumeric consonant
 export function extractInitialLetter(text: string): string {
   if (!text) return '';
@@ -31,6 +40,12 @@ export function formatKHR(amount: number): string {
 export function formatUSD(amount: number): string {
   const usd = amount / KHR_PER_USD;
   return '$' + usd.toFixed(2);
+}
+
+export function getLocalDateKey(input: number | Date = Date.now()): string {
+  const d = typeof input === 'number' ? new Date(input) : input;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
 // Generate inline SVG food illustrations for reliable, offline-ready high-fidelity visuals

@@ -1,17 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getSupabaseServerClient,
+  isMissingColumnError,
+  isMissingTableError,
+  mapDomainExpenseToDb,
   mapDomainFoodToDb,
   mapDomainReceiptToDb,
+  mapDomainReceiptToDbLegacy,
 } from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import {
+  sanitizeExpense,
   sanitizeFoodItem,
   sanitizeOrderItems,
   sanitizeReceipt,
   sanitizeTableName,
 } from '@/lib/pos-validation';
-import type { FoodItem, SaleReceipt } from '@/lib/types';
+import type { ExpenseItem, FoodItem, SaleReceipt } from '@/lib/types';
 import type { BranchId } from '@/lib/auth-types';
 
 export const dynamic = 'force-dynamic';
@@ -104,6 +109,13 @@ export async function POST(req: NextRequest) {
     const receiptsById = new Map<string, SaleReceipt>(receipts.map((r) => [r.id, r]));
     const uniqueReceipts = Array.from(receiptsById.values());
 
+    const hasExpensesArray = Array.isArray(body?.expenses);
+    const expenses: ExpenseItem[] = (hasExpensesArray ? body.expenses : [])
+      .slice(0, 500)
+      .map((entry: unknown) => sanitizeExpense(entry))
+      .filter((x: ExpenseItem | null): x is ExpenseItem => x !== null);
+    const uniqueExpenses = Array.from(new Map(expenses.map((e) => [e.id, e])).values());
+
     const rawOrders =
       body?.ordersByTable &&
       typeof body.ordersByTable === 'object' &&
@@ -160,12 +172,39 @@ export async function POST(req: NextRequest) {
     }
     if (uniqueReceipts.length > 0) {
       upsertTasks.push(
-        supabase
-          .from('pos_receipts')
-          .upsert(
-            uniqueReceipts.map((r) => mapDomainReceiptToDb(r, branchId)),
-            { onConflict: 'branch_id,id' }
-          )
+        (async () => {
+          const initial = await supabase
+            .from('pos_receipts')
+            .upsert(
+              uniqueReceipts.map((r) => mapDomainReceiptToDb(r, branchId)),
+              { onConflict: 'branch_id,id' }
+            );
+          if (initial.error && isMissingColumnError(initial.error)) {
+            return supabase
+              .from('pos_receipts')
+              .upsert(
+                uniqueReceipts.map((r) => mapDomainReceiptToDbLegacy(r, branchId)),
+                { onConflict: 'branch_id,id' }
+              );
+          }
+          return initial;
+        })()
+      );
+    }
+    if (uniqueExpenses.length > 0) {
+      upsertTasks.push(
+        (async () => {
+          const res = await supabase
+            .from('pos_expenses')
+            .upsert(
+              uniqueExpenses.map((e) => mapDomainExpenseToDb(e, branchId)),
+              { onConflict: 'branch_id,id' }
+            );
+          if (res.error && isMissingTableError(res.error)) {
+            return { error: null };
+          }
+          return res;
+        })()
       );
     }
 
@@ -179,21 +218,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let deletedCounts = { tables: 0, foods: 0, orders: 0, receipts: 0 };
+    let deletedCounts = { tables: 0, foods: 0, orders: 0, receipts: 0, expenses: 0 };
     if (isMirror) {
       const keepTables = new Set(tables);
       const keepFoods = new Set(uniqueFoods.map((f) => f.id));
       const keepOrders = new Set(orderRows.map((o) => o.table_name));
       const keepReceipts = new Set(uniqueReceipts.map((r) => r.id));
+      const keepExpenses = new Set(uniqueExpenses.map((e) => e.id));
 
-      const [delTables, delFoods, delOrders, delReceipts] = await Promise.all([
+      const [delTables, delFoods, delOrders, delReceipts, delExpenses] = await Promise.all([
         deleteMissingKeysForBranch(supabase, 'pos_tables', 'name', branchId, keepTables),
         deleteMissingKeysForBranch(supabase, 'pos_foods', 'id', branchId, keepFoods),
         deleteMissingKeysForBranch(supabase, 'pos_table_orders', 'table_name', branchId, keepOrders),
         deleteMissingKeysForBranch(supabase, 'pos_receipts', 'id', branchId, keepReceipts),
+        hasExpensesArray
+          ? deleteMissingKeysForBranch(supabase, 'pos_expenses', 'id', branchId, keepExpenses).then(
+              (r) =>
+                r.error && isMissingTableError({ message: r.error })
+                  ? { deleted: 0, error: null }
+                  : r
+            )
+          : Promise.resolve({ deleted: 0, error: null }),
       ]);
 
-      const firstDelErr = delTables.error || delFoods.error || delOrders.error || delReceipts.error;
+      const firstDelErr =
+        delTables.error || delFoods.error || delOrders.error || delReceipts.error || delExpenses.error;
       if (firstDelErr) {
         console.error('Supabase POST /sync delete error:', firstDelErr);
         return NextResponse.json(
@@ -207,6 +256,7 @@ export async function POST(req: NextRequest) {
         foods: delFoods.deleted,
         orders: delOrders.deleted,
         receipts: delReceipts.deleted,
+        expenses: delExpenses.deleted,
       };
     }
 
@@ -219,6 +269,7 @@ export async function POST(req: NextRequest) {
         foods: uniqueFoods.length,
         orders: orderRows.length,
         receipts: uniqueReceipts.length,
+        expenses: uniqueExpenses.length,
       },
       deleted: deletedCounts,
       syncedAt: Date.now(),

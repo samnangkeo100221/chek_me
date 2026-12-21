@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient } from '@/lib/supabase-server';
+import { getSupabaseServerClient, isMissingTableError } from '@/lib/supabase-server';
 import { requireRequestAuth } from '@/lib/auth-server';
+import { getLocalDateKey } from '@/lib/data';
 import type { BranchId, BranchSummary } from '@/lib/auth-types';
 import type { OrderItem } from '@/lib/types';
 
@@ -42,8 +43,12 @@ export async function GET(req: NextRequest) {
       todayReceiptsCount: 0,
       todayRevenue: 0,
       todayProfit: 0,
+      todayExpenses: 0,
+      todayNetProfit: 0,
       totalRevenue: 0,
       totalProfit: 0,
+      totalExpenses: 0,
+      totalNetProfit: 0,
       recentReceipts: [],
     };
   };
@@ -60,9 +65,10 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    const todayDateKey = getLocalDateKey(todayMs);
     const branchResults = await Promise.all(
       branchIds.map(async (branchId) => {
-        const [tablesRes, foodsRes, ordersRes, receiptsRes] = await Promise.all([
+        const [tablesRes, foodsRes, ordersRes, receiptsRes, expensesRes] = await Promise.all([
           supabase.from('pos_tables').select('name').eq('branch_id', branchId),
           supabase.from('pos_foods').select('id').eq('branch_id', branchId),
           supabase.from('pos_table_orders').select('table_name, items').eq('branch_id', branchId),
@@ -72,9 +78,14 @@ export async function GET(req: NextRequest) {
             .eq('branch_id', branchId)
             .order('timestamp', { ascending: false })
             .limit(500),
+          supabase
+            .from('pos_expenses')
+            .select('amount, expense_date')
+            .eq('branch_id', branchId)
+            .limit(500),
         ]);
         const err = tablesRes.error || foodsRes.error || ordersRes.error || receiptsRes.error;
-        return { branchId, tablesRes, foodsRes, ordersRes, receiptsRes, err };
+        return { branchId, tablesRes, foodsRes, ordersRes, receiptsRes, expensesRes, err };
       })
     );
 
@@ -103,12 +114,16 @@ export async function GET(req: NextRequest) {
     }
 
     const summaries = branchResults.map(
-      ({ branchId, tablesRes, foodsRes, ordersRes, receiptsRes }): BranchSummary => {
+      ({ branchId, tablesRes, foodsRes, ordersRes, receiptsRes, expensesRes }): BranchSummary => {
         const base = buildEmptySummary(branchId);
         const bTables = tablesRes.data || [];
         const bFoods = foodsRes.data || [];
         const bOrders = ordersRes.data || [];
         const bReceipts = receiptsRes.data || [];
+        const bExpenses =
+          expensesRes.error && isMissingTableError(expensesRes.error)
+            ? []
+            : expensesRes.data || [];
 
         let occupiedTables = 0;
         let totalUnpaid = 0;
@@ -142,6 +157,16 @@ export async function GET(req: NextRequest) {
           }
         });
 
+        let totalExpenses = 0;
+        let todayExpenses = 0;
+        bExpenses.forEach((ex) => {
+          const amt = Number(ex.amount) || 0;
+          totalExpenses += amt;
+          if (ex.expense_date === todayDateKey) {
+            todayExpenses += amt;
+          }
+        });
+
         return {
           ...base,
           tablesCount: bTables.length,
@@ -152,8 +177,12 @@ export async function GET(req: NextRequest) {
           todayReceiptsCount,
           todayRevenue,
           todayProfit,
+          todayExpenses,
+          todayNetProfit: todayProfit - todayExpenses,
           totalRevenue,
           totalProfit,
+          totalExpenses,
+          totalNetProfit: totalProfit - totalExpenses,
           recentReceipts: bReceipts.slice(0, 12).map((r) => ({
             id: String(r.id),
             invoiceNo: String(r.invoice_no),

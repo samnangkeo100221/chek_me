@@ -33,8 +33,12 @@ export interface BranchSummary {
   todayReceiptsCount: number;
   todayRevenue: number;
   todayProfit: number;
+  todayExpenses?: number;
+  todayNetProfit?: number;
   totalRevenue: number;
   totalProfit: number;
+  totalExpenses?: number;
+  totalNetProfit?: number;
   recentReceipts: Array<{
     id: string;
     invoiceNo: string;

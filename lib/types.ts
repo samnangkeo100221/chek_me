@@ -28,13 +28,29 @@ export interface SaleReceipt {
   timestamp: number;
   tableNo: string;
   items: OrderItem[];
-  totalAmount: number; // សរុបបុង (ថ្លៃលក់)
+  subtotalAmount?: number; // សរុបមុនបញ្ចុះតម្លៃ
+  discountType?: 'percent' | 'amount'; // ប្រភេទបញ្ចុះតម្លៃ
+  discountValue?: number; // តម្លៃ % ឬ ៛ ដែលបញ្ចូល
+  discountAmount?: number; // ចំនួនទឹកប្រាក់បញ្ចុះតម្លៃ (៛)
+  totalAmount: number; // សរុបបុង (ក្រោយបញ្ចុះតម្លៃ)
   totalCost: number; // សរុបថ្លៃដើម
-  totalProfit: number; // សរុបចំណេញ
-  cashReceived: number;
-  changeAmount: number;
+  totalProfit: number; // សរុបចំណេញ (ក្រោយបញ្ចុះតម្លៃ)
+  cashReceived: number; // ប្រាក់ទទួលសរុបគិតជា ៛
+  cashReceivedUsd?: number; // ប្រាក់ដុល្លារដែលទទួល ($)
+  cashReceivedKhr?: number; // ប្រាក់រៀលដែលទទួល (៛)
+  changeAmount: number; // ប្រាក់អាប់គិតជា ៛
   paymentMethod: 'cash' | 'khqr' | 'card';
   notes?: string;
+}
+
+export interface ExpenseItem {
+  id: string;
+  title: string;
+  category: string;
+  amount: number; // ចំណាយជា ៛
+  expenseDate: string; // YYYY-MM-DD
+  notes?: string;
+  createdAt: number;
 }
 
 export type ViewMode = 'pos' | 'food' | 'reports';

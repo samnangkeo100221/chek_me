@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useSyncExternalStore, useMemo, useCallback, useRef } from 'react';
-import { FoodItem, OrderItem, SaleReceipt, ThemeMode, ViewMode } from '@/lib/types';
+import { ExpenseItem, FoodItem, OrderItem, SaleReceipt, ThemeMode, ViewMode } from '@/lib/types';
 import { THEME_STORAGE_KEY, applyThemeToDocument, getSavedThemeMode } from '@/lib/theme';
 import type {
   AuthSession,
@@ -23,9 +23,11 @@ import LoginScreen from '@/components/LoginScreen';
 import OwnerOverview from '@/components/OwnerOverview';
 import {
   cloudAddTable,
+  cloudDeleteExpense,
   cloudDeleteFood,
   cloudDeleteTable,
   cloudPushSnapshot,
+  cloudSaveExpense,
   cloudSaveFood,
   cloudSaveReceipt,
   cloudSaveTableOrder,
@@ -36,8 +38,16 @@ import {
   setClientAuthToken,
   type CloudSyncStatus,
 } from '@/lib/pos-api';
+import {
+  clearOfflineQueue,
+  enqueueOfflineOp,
+  flushOfflineQueue,
+  getOfflineQueueCount,
+} from '@/lib/offline-queue';
+import OfflineIndicator from '@/components/OfflineIndicator';
 import { signOutOwnerGoogle } from '@/lib/firebase-client';
 import {
+  sanitizeExpense,
   sanitizeFoodItem,
   sanitizeOrderItems,
   sanitizeReceipt,
@@ -50,6 +60,7 @@ interface BackupPayload {
   foodItems: FoodItem[];
   ordersByTable: Record<string, OrderItem[]>;
   salesReceipts: SaleReceipt[];
+  expenses?: ExpenseItem[];
   exportedAt?: string;
 }
 
@@ -65,6 +76,7 @@ function branchStorageKeys(branchId: BranchId) {
     foods: `chak_mey_pos_${branchId}_foods_v4`,
     orders: `chak_mey_pos_${branchId}_orders_v4`,
     receipts: `chak_mey_pos_${branchId}_receipts_v4`,
+    expenses: `chak_mey_pos_${branchId}_expenses_v1`,
   };
 }
 
@@ -73,15 +85,17 @@ function loadBranchLocalData(branchId: BranchId): {
   foodItems: FoodItem[];
   ordersByTable: Record<string, OrderItem[]>;
   salesReceipts: SaleReceipt[];
+  expenses: ExpenseItem[];
 } {
   if (typeof window === 'undefined') {
-    return { tablesList: [], foodItems: [], ordersByTable: {}, salesReceipts: [] };
+    return { tablesList: [], foodItems: [], ordersByTable: {}, salesReceipts: [], expenses: [] };
   }
   const keys = branchStorageKeys(branchId);
   let tablesList: string[] = [];
   let foodItems: FoodItem[] = [];
   let ordersByTable: Record<string, OrderItem[]> = {};
   let salesReceipts: SaleReceipt[] = [];
+  let expenses: ExpenseItem[] = [];
 
   try {
     const raw = localStorage.getItem(keys.tables);
@@ -115,8 +129,15 @@ function loadBranchLocalData(branchId: BranchId): {
       if (Array.isArray(parsed)) salesReceipts = parsed;
     }
   } catch {}
+  try {
+    const raw = localStorage.getItem(keys.expenses);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) expenses = parsed;
+    }
+  } catch {}
 
-  return { tablesList, foodItems, ordersByTable, salesReceipts };
+  return { tablesList, foodItems, ordersByTable, salesReceipts, expenses };
 }
 
 const emptySubscribe = () => () => {};
@@ -182,6 +203,9 @@ export default function HomePage() {
   const [foodItems, setFoodItems] = useState<FoodItem[]>([]);
   const [ordersByTable, setOrdersByTable] = useState<Record<string, OrderItem[]>>({});
   const [salesReceipts, setSalesReceipts] = useState<SaleReceipt[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
+  const [isFlushingQueue, setIsFlushingQueue] = useState<boolean>(false);
 
   // Receipt preview modal
   const [completedReceipt, setCompletedReceipt] = useState<SaleReceipt | null>(null);
@@ -233,6 +257,8 @@ export default function HomePage() {
     setFoodItems(local.foodItems);
     setOrdersByTable(local.ordersByTable);
     setSalesReceipts(local.salesReceipts);
+    setExpenses(local.expenses);
+    setPendingSyncCount(getOfflineQueueCount(branchId));
     setCompletedReceipt(null);
     setIsReceiptModalOpen(false);
     setSyncFeedback(null);
@@ -273,6 +299,10 @@ export default function HomePage() {
       if (!ignoreStaleCheck && Date.now() - lastMutationAtRef.current < 2500) {
         return;
       }
+      // Protect unsynced offline changes from being overwritten before queue flushes
+      if (!ignoreStaleCheck && getOfflineQueueCount(branchId) > 0) {
+        return;
+      }
 
       const keys = branchStorageKeys(branchId);
       if (Array.isArray(snapshot.tablesList)) {
@@ -300,6 +330,12 @@ export default function HomePage() {
         setSalesReceipts(snapshot.salesReceipts);
         try {
           localStorage.setItem(keys.receipts, JSON.stringify(snapshot.salesReceipts));
+        } catch {}
+      }
+      if (Array.isArray(snapshot.expenses)) {
+        setExpenses(snapshot.expenses);
+        try {
+          localStorage.setItem(keys.expenses, JSON.stringify(snapshot.expenses));
         } catch {}
       }
       setLastSyncedAt(snapshot.syncedAt || Date.now());
@@ -353,7 +389,36 @@ export default function HomePage() {
     };
   }, [isClient, currentAccount, ownerView]);
 
-  // Branch cloud polling (6s) for active shop
+  const flushBranchQueue = useCallback(async (branchId: BranchId) => {
+    if (!cloudConfiguredRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    const countBefore = getOfflineQueueCount(branchId);
+    if (countBefore === 0) return;
+
+    setIsFlushingQueue(true);
+    try {
+      const result = await flushOfflineQueue(branchId, {
+        addTable: cloudAddTable,
+        deleteTable: cloudDeleteTable,
+        saveFood: cloudSaveFood,
+        deleteFood: cloudDeleteFood,
+        saveOrder: cloudSaveTableOrder,
+        transferOrder: async (bId, src, dst) => (await cloudTransferOrder(bId, src, dst)) !== null,
+        saveReceipt: cloudSaveReceipt,
+        saveExpense: cloudSaveExpense,
+        deleteExpense: cloudDeleteExpense,
+      });
+      setPendingSyncCount(result.remaining);
+      if (result.synced > 0) {
+        setLastSyncedAt(Date.now());
+      }
+    } finally {
+      setIsFlushingQueue(false);
+    }
+  }, []);
+
+  // Branch cloud polling (6s) + auto-flush offline queue on online/focus/15s
   useEffect(() => {
     if (!isClient || !currentAccount || !activeBranch) return;
     let cancelled = false;
@@ -365,6 +430,9 @@ export default function HomePage() {
         return;
       }
       try {
+        if (getOfflineQueueCount(branchId) > 0) {
+          await flushBranchQueue(branchId);
+        }
         const snapshot = await fetchCloudState(branchId);
         if (!cancelled) applyCloudSnapshot(branchId, snapshot, force);
       } catch {
@@ -377,15 +445,28 @@ export default function HomePage() {
     void pull(true);
 
     const intervalId = window.setInterval(() => {
-      if (cloudConfiguredRef.current) {
+      if (cloudConfiguredRef.current || getOfflineQueueCount(branchId) > 0) {
         void pull(false);
       }
     }, 6000);
 
+    const queueIntervalId = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible' &&
+        getOfflineQueueCount(branchId) > 0
+      ) {
+        void flushBranchQueue(branchId);
+      }
+    }, 15000);
+
     const handleFocus = () => {
+      if (getOfflineQueueCount(branchId) > 0) void flushBranchQueue(branchId);
       if (cloudConfiguredRef.current) void pull(false);
     };
-    const handleOnline = () => void pull(true);
+    const handleOnline = () => {
+      void flushBranchQueue(branchId).then(() => pull(true));
+    };
 
     window.addEventListener('focus', handleFocus);
     window.addEventListener('online', handleOnline);
@@ -393,10 +474,11 @@ export default function HomePage() {
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
+      window.clearInterval(queueIntervalId);
       window.removeEventListener('focus', handleFocus);
       window.removeEventListener('online', handleOnline);
     };
-  }, [isClient, currentAccount, activeBranch, applyCloudSnapshot]);
+  }, [isClient, currentAccount, activeBranch, applyCloudSnapshot, flushBranchQueue]);
 
   const handleAuthenticated = (session: AuthSession) => {
     setClientAuthToken(session.token);
@@ -424,6 +506,8 @@ export default function HomePage() {
     setFoodItems([]);
     setOrdersByTable({});
     setSalesReceipts([]);
+    setExpenses([]);
+    setPendingSyncCount(0);
     setCompletedReceipt(null);
     setIsReceiptModalOpen(false);
     setIsSettingsOpen(false);
@@ -485,16 +569,20 @@ export default function HomePage() {
           foodItems,
           ordersByTable,
           salesReceipts,
+          expenses,
         },
         'mirror'
       );
       if (res.ok) {
+        clearOfflineQueue(activeBranch);
+        setPendingSyncCount(0);
         setLastSyncedAt(res.syncedAt || Date.now());
         const totalDeleted =
           (res.deleted?.tables || 0) +
           (res.deleted?.foods || 0) +
           (res.deleted?.orders || 0) +
-          (res.deleted?.receipts || 0);
+          (res.deleted?.receipts || 0) +
+          (res.deleted?.expenses || 0);
         const summary =
           totalDeleted > 0
             ? `បានរក្សាទុក ${activeBranchLabel} → Supabase រួចរាល់ (គ្មានស្ទួន, បានលុបចាស់ ${totalDeleted} ជួរ)!`
@@ -535,6 +623,7 @@ export default function HomePage() {
         foodItems,
         ordersByTable,
         salesReceipts,
+        expenses,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], {
         type: 'application/json;charset=utf-8',
@@ -597,6 +686,11 @@ export default function HomePage() {
         .filter((r): r is SaleReceipt => r !== null);
       const uniqueReceipts = Array.from(new Map(receiptsRaw.map((r) => [r.id, r])).values());
 
+      const expensesRaw = (Array.isArray(raw.expenses) ? raw.expenses : [])
+        .map((ex) => sanitizeExpense(ex))
+        .filter((ex): ex is ExpenseItem => ex !== null);
+      const uniqueExpenses = Array.from(new Map(expensesRaw.map((ex) => [ex.id, ex])).values());
+
       const cleanOrders: Record<string, OrderItem[]> = {};
       if (raw.ordersByTable && typeof raw.ordersByTable === 'object' && !Array.isArray(raw.ordersByTable)) {
         Object.entries(raw.ordersByTable as Record<string, unknown>).forEach(([tbl, items]) => {
@@ -614,6 +708,7 @@ export default function HomePage() {
           foodItems: uniqueFoods,
           ordersByTable: cleanOrders,
           salesReceipts: uniqueReceipts,
+          expenses: uniqueExpenses,
           exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : undefined,
         },
       });
@@ -625,13 +720,16 @@ export default function HomePage() {
   const handleRestoreBackup = async (backup: BackupPayload, nowTs: number) => {
     if (!activeBranch) return;
     const keys = branchStorageKeys(activeBranch);
+    const restoredExpenses = backup.expenses || [];
     saveTablesList(backup.tablesList);
     handleUpdateFoodItems(backup.foodItems);
     setOrdersByTable(backup.ordersByTable);
     setSalesReceipts(backup.salesReceipts);
+    setExpenses(restoredExpenses);
     try {
       localStorage.setItem(keys.orders, JSON.stringify(backup.ordersByTable));
       localStorage.setItem(keys.receipts, JSON.stringify(backup.salesReceipts));
+      localStorage.setItem(keys.expenses, JSON.stringify(restoredExpenses));
     } catch {}
     if (!backup.tablesList.includes(activeTable)) {
       setActiveTable(backup.tablesList[0] || '');
@@ -648,6 +746,7 @@ export default function HomePage() {
             foodItems: backup.foodItems,
             ordersByTable: backup.ordersByTable,
             salesReceipts: backup.salesReceipts,
+            expenses: restoredExpenses,
           },
           'mirror'
         );
@@ -726,19 +825,26 @@ export default function HomePage() {
 
   const handleAddTable = (tableName: string) => {
     if (!activeBranch) return;
+    const branchId = activeBranch;
     if (!tablesList.includes(tableName)) {
       const next = [...tablesList, tableName];
       saveTablesList(next);
       lastMutationAtRef.current = Date.now();
-      if (cloudConfiguredRef.current) {
-        void cloudAddTable(activeBranch, tableName, next.length - 1);
+      const sortOrder = next.length - 1;
+      if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+        void cloudAddTable(branchId, tableName, sortOrder).then((ok) => {
+          if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'add-table', name: tableName, sortOrder }));
+        });
+      } else {
+        setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'add-table', name: tableName, sortOrder }));
       }
     }
   };
 
   const handleDeleteTable = (tableName: string) => {
     if (!activeBranch) return;
-    const keys = branchStorageKeys(activeBranch);
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
     const nextTables = tablesList.filter((t) => t !== tableName);
     saveTablesList(nextTables);
 
@@ -755,8 +861,12 @@ export default function HomePage() {
       setActiveTable(nextTables[0] || '');
     }
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudDeleteTable(activeBranch, tableName);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteTable(branchId, tableName).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-table', name: tableName }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-table', name: tableName }));
     }
   };
 
@@ -770,27 +880,38 @@ export default function HomePage() {
 
   const handleAddFood = (newItem: FoodItem) => {
     if (!activeBranch) return;
+    const branchId = activeBranch;
     const updated = [newItem, ...foodItems];
     handleUpdateFoodItems(updated);
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudSaveFood(activeBranch, newItem);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveFood(branchId, newItem).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: newItem }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: newItem }));
     }
   };
 
   const handleUpdateFood = (updatedItem: FoodItem) => {
     if (!activeBranch) return;
+    const branchId = activeBranch;
     const updated = foodItems.map((f) => (f.id === updatedItem.id ? updatedItem : f));
     handleUpdateFoodItems(updated);
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudSaveFood(activeBranch, updatedItem);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveFood(branchId, updatedItem).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: updatedItem }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-food', item: updatedItem }));
     }
   };
 
   const handleDeleteFood = (id: string) => {
     if (!activeBranch) return;
-    const keys = branchStorageKeys(activeBranch);
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
     const updated = foodItems.filter((f) => f.id !== id);
     handleUpdateFoodItems(updated);
     setOrdersByTable((prev) => {
@@ -804,14 +925,19 @@ export default function HomePage() {
       return next;
     });
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudDeleteFood(activeBranch, id);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteFood(branchId, id).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-food', foodId: id }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-food', foodId: id }));
     }
   };
 
   const handleUpdateTableOrder = (table: string, newItems: OrderItem[]) => {
     if (!activeBranch) return;
-    const keys = branchStorageKeys(activeBranch);
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
     setOrdersByTable((prev) => {
       const next = { ...prev, [table]: newItems };
       try {
@@ -820,14 +946,19 @@ export default function HomePage() {
       return next;
     });
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudSaveTableOrder(activeBranch, table, newItems);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveTableOrder(branchId, table, newItems).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName: table, items: newItems }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-order', tableName: table, items: newItems }));
     }
   };
 
   const handleTransferTableOrder = (sourceTable: string, targetTable: string) => {
     if (!activeBranch || sourceTable === targetTable) return;
-    const keys = branchStorageKeys(activeBranch);
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
     const sourceItems = ordersByTable[sourceTable] || [];
     if (sourceItems.length === 0) return;
 
@@ -868,14 +999,25 @@ export default function HomePage() {
     }
     setActiveTable(targetTable);
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudTransferOrder(activeBranch, sourceTable, targetTable);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudTransferOrder(branchId, sourceTable, targetTable).then((res) => {
+        if (res === null) {
+          setPendingSyncCount(
+            enqueueOfflineOp(branchId, { type: 'transfer-order', sourceTable, targetTable })
+          );
+        }
+      });
+    } else {
+      setPendingSyncCount(
+        enqueueOfflineOp(branchId, { type: 'transfer-order', sourceTable, targetTable })
+      );
     }
   };
 
   const handleCompleteSale = (receipt: SaleReceipt) => {
     if (!activeBranch) return;
-    const keys = branchStorageKeys(activeBranch);
+    const branchId = activeBranch;
+    const keys = branchStorageKeys(branchId);
     const updatedReceipts = [receipt, ...salesReceipts];
     setSalesReceipts(updatedReceipts);
     try {
@@ -891,12 +1033,52 @@ export default function HomePage() {
     });
 
     lastMutationAtRef.current = Date.now();
-    if (cloudConfiguredRef.current) {
-      void cloudSaveReceipt(activeBranch, receipt);
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveReceipt(branchId, receipt).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-receipt', receipt }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-receipt', receipt }));
     }
 
     setCompletedReceipt(receipt);
     setIsReceiptModalOpen(true);
+  };
+
+  const handleAddExpense = (expense: ExpenseItem) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const next = [expense, ...expenses];
+    setExpenses(next);
+    try {
+      localStorage.setItem(branchStorageKeys(branchId).expenses, JSON.stringify(next));
+    } catch {}
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudSaveExpense(branchId, expense).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-expense', expense }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'save-expense', expense }));
+    }
+  };
+
+  const handleDeleteExpense = (id: string) => {
+    if (!activeBranch) return;
+    const branchId = activeBranch;
+    const next = expenses.filter((ex) => ex.id !== id);
+    setExpenses(next);
+    try {
+      localStorage.setItem(branchStorageKeys(branchId).expenses, JSON.stringify(next));
+    } catch {}
+    lastMutationAtRef.current = Date.now();
+    if (cloudConfiguredRef.current && (typeof navigator === 'undefined' || navigator.onLine)) {
+      void cloudDeleteExpense(branchId, id).then((ok) => {
+        if (!ok) setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-expense', expenseId: id }));
+      });
+    } else {
+      setPendingSyncCount(enqueueOfflineOp(branchId, { type: 'delete-expense', expenseId: id }));
+    }
   };
 
   // Loading state before checking auth status
@@ -1072,7 +1254,14 @@ export default function HomePage() {
             )}
 
             {currentView === 'reports' && (
-              <ReportsView salesReceipts={salesReceipts} themeMode={themeMode} />
+              <ReportsView
+                salesReceipts={salesReceipts}
+                expenses={expenses}
+                onAddExpense={handleAddExpense}
+                onDeleteExpense={handleDeleteExpense}
+                branchLabel={activeBranchLabel || activeBranch || 'chak-mey'}
+                themeMode={themeMode}
+              />
             )}
           </>
         )}
@@ -1119,7 +1308,19 @@ export default function HomePage() {
         onLogout={handleLogout}
         activeBranchLabel={activeBranchLabel || currentAccount.displayName}
         activeBranchId={activeBranch}
+        pendingSyncCount={pendingSyncCount}
+        isFlushingQueue={isFlushingQueue}
+        onRetryQueue={activeBranch ? () => void flushBranchQueue(activeBranch) : undefined}
       />
+
+      {/* Offline / Pending Sync Queue Indicator (shown when activeBranch has queued ops) */}
+      {activeBranch && pendingSyncCount > 0 && (
+        <OfflineIndicator
+          pendingCount={pendingSyncCount}
+          isFlushing={isFlushingQueue}
+          onRetrySync={() => void flushBranchQueue(activeBranch)}
+        />
+      )}
 
       {/* Checkout Receipt Modal */}
       <ReceiptModal

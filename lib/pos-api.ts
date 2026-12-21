@@ -1,4 +1,4 @@
-import type { FoodItem, OrderItem, SaleReceipt } from './types';
+import type { ExpenseItem, FoodItem, OrderItem, SaleReceipt } from './types';
 import type {
   AccountId,
   AuthSession,
@@ -25,6 +25,7 @@ export interface CloudPOSState {
   foodItems?: FoodItem[];
   ordersByTable?: Record<string, OrderItem[]>;
   salesReceipts?: SaleReceipt[];
+  expenses?: ExpenseItem[];
   syncedAt?: number;
   error?: string;
 }
@@ -40,8 +41,8 @@ export interface SyncPushResult {
   ok: boolean;
   branchId?: BranchId;
   syncedAt?: number;
-  counts?: { tables: number; foods: number; orders: number; receipts: number };
-  deleted?: { tables: number; foods: number; orders: number; receipts: number };
+  counts?: { tables: number; foods: number; orders: number; receipts: number; expenses?: number };
+  deleted?: { tables: number; foods: number; orders: number; receipts: number; expenses?: number };
   error?: string;
 }
 
@@ -363,6 +364,34 @@ export async function cloudSaveReceipt(branchId: BranchId, receipt: SaleReceipt)
   }
 }
 
+export async function cloudSaveExpense(branchId: BranchId, expense: ExpenseItem): Promise<boolean> {
+  try {
+    const res = await fetch('/api/pos/expenses', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ branchId, expense }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudDeleteExpense(branchId: BranchId, id: string): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `/api/pos/expenses?branch=${encodeURIComponent(branchId)}&id=${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: authHeaders(),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function cloudPushSnapshot(
   branchId: BranchId,
   payload: {
@@ -370,6 +399,7 @@ export async function cloudPushSnapshot(
     foodItems: FoodItem[];
     ordersByTable: Record<string, OrderItem[]>;
     salesReceipts: SaleReceipt[];
+    expenses?: ExpenseItem[];
   },
   mode: 'mirror' | 'merge' = 'mirror'
 ): Promise<SyncPushResult> {

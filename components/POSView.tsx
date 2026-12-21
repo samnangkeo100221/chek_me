@@ -2,7 +2,7 @@
 
 import React, { useState, useMemo, useRef } from 'react';
 import { FoodItem, OrderItem, SaleReceipt } from '@/lib/types';
-import { formatKHR, formatUSD } from '@/lib/data';
+import { KHR_PER_USD, formatKHR, formatUSD } from '@/lib/data';
 import ConfirmDialog from './ConfirmDialog';
 import {
   Plus,
@@ -24,6 +24,7 @@ import {
   ArrowRight,
   Delete,
   CheckCircle2,
+  Percent,
 } from 'lucide-react';
 
 interface POSViewProps {
@@ -94,6 +95,9 @@ export default function POSView({
   // Checkout modal
   const [isCheckoutModalOpen, setIsCheckoutModalOpen] = useState(false);
   const [cashReceived, setCashReceived] = useState<number>(0);
+  const [cashReceivedUsd, setCashReceivedUsd] = useState<number>(0);
+  const [discountType, setDiscountType] = useState<'none' | 'percent' | 'amount'>('none');
+  const [discountValue, setDiscountValue] = useState<number>(0);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'khqr' | 'card'>('cash');
 
   const salesCardRef = useRef<HTMLDivElement>(null);
@@ -528,15 +532,39 @@ export default function POSView({
     ? currentTableOrders.some((it) => it.itemId === activeFood.id)
     : false;
 
+  // Discount & Dual USD + KHR cash calculations
+  const checkoutDiscountAmount = useMemo(() => {
+    if (discountType === 'percent') {
+      const pct = Math.min(Math.max(0, discountValue), 100);
+      return Math.round((totalAmount * pct) / 100);
+    }
+    if (discountType === 'amount') {
+      return Math.min(Math.max(0, Math.round(discountValue)), totalAmount);
+    }
+    return 0;
+  }, [discountType, discountValue, totalAmount]);
+
+  const netPayableAmount = Math.max(0, totalAmount - checkoutDiscountAmount);
+  const netProfitAfterDiscount = netPayableAmount - totalCost;
+  const totalCashTenderedKhr = Math.round(cashReceivedUsd * KHR_PER_USD + cashReceived);
+  const cashChangeKhr = totalCashTenderedKhr - netPayableAmount;
+
   // Checkout submission
   const handleOpenCheckout = () => {
     if (currentTableOrders.length === 0) return;
+    setDiscountType('none');
+    setDiscountValue(0);
+    setCashReceivedUsd(0);
     setCashReceived(totalAmount);
     setIsCheckoutModalOpen(true);
   };
 
   const handleConfirmCheckout = () => {
     if (currentTableOrders.length === 0) return;
+    if (paymentMethod === 'cash' && totalCashTenderedKhr < netPayableAmount) return;
+
+    const finalCashReceived =
+      paymentMethod === 'cash' ? Math.max(totalCashTenderedKhr, netPayableAmount) : netPayableAmount;
 
     const receipt: SaleReceipt = {
       id: 'rec-' + Date.now(),
@@ -546,16 +574,31 @@ export default function POSView({
       timestamp: Date.now(),
       tableNo: currentTable,
       items: [...currentTableOrders],
-      totalAmount,
+      subtotalAmount: totalAmount,
+      ...(checkoutDiscountAmount > 0 && discountType !== 'none'
+        ? {
+            discountType,
+            discountValue: discountType === 'percent' ? Math.min(Math.max(0, discountValue), 100) : checkoutDiscountAmount,
+            discountAmount: checkoutDiscountAmount,
+          }
+        : { discountAmount: 0 }),
+      totalAmount: netPayableAmount,
       totalCost,
-      totalProfit,
-      cashReceived: paymentMethod === 'cash' ? Math.max(cashReceived, totalAmount) : totalAmount,
-      changeAmount: paymentMethod === 'cash' ? Math.max(0, cashReceived - totalAmount) : 0,
+      totalProfit: netProfitAfterDiscount,
+      cashReceived: finalCashReceived,
+      ...(paymentMethod === 'cash' && (cashReceivedUsd > 0 || cashReceived > 0)
+        ? { cashReceivedUsd, cashReceivedKhr: Math.round(cashReceived) }
+        : {}),
+      changeAmount: paymentMethod === 'cash' ? Math.max(0, finalCashReceived - netPayableAmount) : 0,
       paymentMethod,
     };
 
     onCompleteSale(receipt);
     setIsCheckoutModalOpen(false);
+    setDiscountType('none');
+    setDiscountValue(0);
+    setCashReceivedUsd(0);
+    setCashReceived(0);
     onUpdateTableOrder(currentTable, []);
     setActiveFood(null);
     setIsCatalogCollapsed(false);
@@ -898,6 +941,8 @@ export default function POSView({
                         <img
                           src={food.image}
                           alt={food.name}
+                          loading="lazy"
+                          decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
@@ -962,6 +1007,7 @@ export default function POSView({
                     <img
                       src={activeFood.image}
                       alt={activeFood.name}
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                   </div>
@@ -1376,10 +1422,10 @@ export default function POSView({
         </div>
       </div>
 
-      {/* Checkout Modal */}
+      {/* Checkout Modal (Discounts + Dual USD/KHR Cash) */}
       {isCheckoutModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="relative w-full max-w-md bg-neutral-900 border border-neutral-700 rounded-2xl p-5 shadow-2xl space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
+          <div className="relative w-full max-w-md max-h-[92vh] overflow-y-auto scrollbar-thin bg-neutral-900 border border-neutral-700 rounded-2xl p-4 sm:p-5 shadow-2xl space-y-3.5">
             <div className="flex items-center justify-between border-b border-neutral-800 pb-2.5">
               <div className="flex items-center gap-2">
                 <Coins className="w-4 h-4 text-amber-500" />
@@ -1390,19 +1436,130 @@ export default function POSView({
               <button
                 type="button"
                 onClick={() => setIsCheckoutModalOpen(false)}
-                className="text-xs text-neutral-400 hover:text-neutral-200"
+                className="text-xs text-neutral-400 hover:text-neutral-200 px-2 py-1 rounded-lg hover:bg-neutral-800"
               >
                 បិទ
               </button>
             </div>
 
+            {/* Discount Controls (គ្មាន / % / ៛) */}
+            <div className="p-2.5 bg-neutral-850 rounded-xl border border-neutral-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-neutral-300 flex items-center gap-1">
+                  <Percent className="w-3.5 h-3.5 text-amber-400" />
+                  <span>បញ្ចុះតម្លៃ (Discount)</span>
+                </span>
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-neutral-900 border border-neutral-800">
+                  {(
+                    [
+                      { id: 'none', label: 'គ្មាន' },
+                      { id: 'percent', label: '%' },
+                      { id: 'amount', label: '៛' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setDiscountType(opt.id);
+                        setDiscountValue(0);
+                        if (opt.id === 'none' && cashReceivedUsd === 0) {
+                          setCashReceived(totalAmount);
+                        }
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
+                        discountType === opt.id
+                          ? 'bg-amber-500 text-neutral-950'
+                          : 'text-neutral-400 hover:text-neutral-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {discountType !== 'none' && (
+                <div className="space-y-1.5">
+                  <input
+                    type="number"
+                    min="0"
+                    max={discountType === 'percent' ? 100 : totalAmount}
+                    step={discountType === 'percent' ? '1' : '500'}
+                    value={discountValue || ''}
+                    onChange={(e) => {
+                      const raw = parseFloat(e.target.value) || 0;
+                      const clamped =
+                        discountType === 'percent'
+                          ? Math.min(Math.max(0, raw), 100)
+                          : Math.min(Math.max(0, raw), totalAmount);
+                      setDiscountValue(clamped);
+                      const disc =
+                        discountType === 'percent'
+                          ? Math.round((totalAmount * clamped) / 100)
+                          : Math.round(clamped);
+                      if (cashReceivedUsd === 0) {
+                        setCashReceived(Math.max(0, totalAmount - disc));
+                      }
+                    }}
+                    placeholder={
+                      discountType === 'percent'
+                        ? 'បញ្ចូល % (ឧ. 10)'
+                        : 'បញ្ចូលទឹកប្រាក់បញ្ចុះ (៛)'
+                    }
+                    className="w-full bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-1.5 text-xs font-bold text-neutral-100 focus:outline-none focus:border-amber-500 tabular-nums"
+                  />
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {(discountType === 'percent' ? [5, 10, 15, 20] : [1000, 2000, 5000, 10000]).map(
+                      (preset) => {
+                        const capped =
+                          discountType === 'percent' ? preset : Math.min(preset, totalAmount);
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setDiscountValue(capped);
+                              const disc =
+                                discountType === 'percent'
+                                  ? Math.round((totalAmount * capped) / 100)
+                                  : Math.round(capped);
+                              if (cashReceivedUsd === 0) {
+                                setCashReceived(Math.max(0, totalAmount - disc));
+                              }
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 text-[10px] font-semibold text-neutral-300 tabular-nums"
+                          >
+                            {discountType === 'percent' ? `${preset}%` : formatKHR(preset)}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Total due */}
             <div className="p-3 bg-neutral-850 rounded-xl border border-neutral-800 text-center space-y-0.5">
-              <div className="text-[11px] text-neutral-400">ទឹកប្រាក់ត្រូវទូទាត់ ({currentTable})</div>
-              <div className="text-xl font-bold text-amber-400 tabular-nums">
-                {formatKHR(totalAmount)}
+              {checkoutDiscountAmount > 0 && (
+                <div className="flex items-center justify-center gap-2 text-[11px] text-neutral-400 tabular-nums">
+                  <span className="line-through">{formatKHR(totalAmount)}</span>
+                  <span className="text-emerald-400 font-bold">
+                    -{formatKHR(checkoutDiscountAmount)}
+                    {discountType === 'percent' ? ` (${discountValue}%)` : ''}
+                  </span>
+                </div>
+              )}
+              <div className="text-[11px] text-neutral-400">
+                ទឹកប្រាក់ត្រូវទូទាត់ ({currentTable})
               </div>
-              <div className="text-xs text-neutral-400 tabular-nums">{formatUSD(totalAmount)}</div>
+              <div className="text-xl font-bold text-amber-400 tabular-nums">
+                {formatKHR(netPayableAmount)}
+              </div>
+              <div className="text-xs text-neutral-400 tabular-nums">
+                {formatUSD(netPayableAmount)} · អត្រា 1$ = {KHR_PER_USD.toLocaleString('en-US')}៛
+              </div>
             </div>
 
             {/* Payment Method Selector */}
@@ -1448,46 +1605,102 @@ export default function POSView({
               </div>
             </div>
 
-            {/* If Cash payment */}
+            {/* Dual USD + KHR Cash Entry */}
             {paymentMethod === 'cash' ? (
-              <div className="space-y-2">
-                <div>
-                  <label className="text-xs text-neutral-300 block mb-1">
-                    ប្រាក់ទទួលពីអតិថិជន (៛):
-                  </label>
-                  <input
-                    type="number"
-                    step="500"
-                    value={cashReceived || ''}
-                    onChange={(e) => setCashReceived(parseFloat(e.target.value) || 0)}
-                    className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-1.5 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
-                  />
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] text-neutral-300 block mb-1 font-semibold">
+                      ប្រាក់រៀល (KHR ៛)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="500"
+                      value={cashReceived || ''}
+                      onChange={(e) => setCashReceived(Math.max(0, parseFloat(e.target.value) || 0))}
+                      placeholder="0"
+                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-1.5 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-neutral-300 block mb-1 font-semibold">
+                      ប្រាក់ដុល្លារ (USD $)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={cashReceivedUsd || ''}
+                      onChange={(e) =>
+                        setCashReceivedUsd(Math.max(0, parseFloat(e.target.value) || 0))
+                      }
+                      placeholder="0"
+                      className="w-full bg-neutral-850 border border-neutral-700 rounded-xl px-3 py-1.5 text-sm text-neutral-100 font-bold focus:outline-none focus:border-amber-500 tabular-nums"
+                    />
+                  </div>
                 </div>
 
+                {/* Quick presets: KHR and USD */}
                 <div className="flex items-center gap-1 flex-wrap">
-                  {[totalAmount, 20000, 40000, 50000, 100000].map((val) => (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCashReceivedUsd(0);
+                      setCashReceived(netPayableAmount);
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-300"
+                  >
+                    គ្រប់លុយ
+                  </button>
+                  {[20000, 50000, 100000].map((val) => (
                     <button
-                      key={val}
+                      key={`khr-${val}`}
                       type="button"
-                      onClick={() => setCashReceived(val)}
-                      className="px-2 py-0.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[10px] text-neutral-300 transition-colors"
+                      onClick={() => {
+                        setCashReceivedUsd(0);
+                        setCashReceived(val);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[10px] text-neutral-300 transition-colors tabular-nums"
                     >
                       {formatKHR(val)}
                     </button>
                   ))}
+                  {[5, 10, 20, 50].map((usd) => (
+                    <button
+                      key={`usd-${usd}`}
+                      type="button"
+                      onClick={() => {
+                        setCashReceived(0);
+                        setCashReceivedUsd(usd);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300 tabular-nums"
+                    >
+                      ${usd}
+                    </button>
+                  ))}
                 </div>
 
-                <div className="flex items-center justify-between p-2.5 bg-neutral-850 rounded-xl border border-neutral-800 text-xs">
-                  <span className="text-neutral-400">ប្រាក់អាប់ជូន:</span>
-                  <span
-                    className={`font-bold tabular-nums ${
-                      cashReceived >= totalAmount ? 'text-emerald-400' : 'text-red-400'
-                    }`}
-                  >
-                    {cashReceived >= totalAmount
-                      ? formatKHR(cashReceived - totalAmount)
-                      : 'នៅខ្វះ ' + formatKHR(totalAmount - cashReceived)}
-                  </span>
+                {/* Combined received & change in BOTH KHR and USD */}
+                <div className="p-2.5 bg-neutral-850 rounded-xl border border-neutral-800 space-y-1 text-xs">
+                  <div className="flex items-center justify-between text-neutral-400">
+                    <span>ទទួលសរុប (រៀល + ដុល្លារ):</span>
+                    <span className="font-bold text-neutral-100 tabular-nums">
+                      {formatKHR(totalCashTenderedKhr)} ({formatUSD(totalCashTenderedKhr)})
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pt-1 border-t border-neutral-800">
+                    <span className="text-neutral-300 font-semibold">ប្រាក់អាប់ជូន:</span>
+                    <span
+                      className={`font-bold tabular-nums text-right ${
+                        cashChangeKhr >= 0 ? 'text-emerald-400' : 'text-red-400'
+                      }`}
+                    >
+                      {cashChangeKhr >= 0
+                        ? `${formatKHR(cashChangeKhr)} (${formatUSD(cashChangeKhr)})`
+                        : `នៅខ្វះ ${formatKHR(-cashChangeKhr)} (${formatUSD(-cashChangeKhr)})`}
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : paymentMethod === 'khqr' ? (
@@ -1498,11 +1711,13 @@ export default function POSView({
                     <div className="text-[8px] font-bold text-red-600">KHQR PAY</div>
                   </div>
                 </div>
-                <p className="text-xs text-neutral-300 font-medium">ស្កេនទូទាត់ {formatKHR(totalAmount)}</p>
+                <p className="text-xs text-neutral-300 font-medium">
+                  ស្កេនទូទាត់ {formatKHR(netPayableAmount)} ({formatUSD(netPayableAmount)})
+                </p>
               </div>
             ) : (
               <div className="p-3 bg-neutral-850 rounded-xl border border-neutral-800 text-center text-xs text-neutral-300">
-                សូមរៀបចំម៉ាស៊ីន POS ឬប៉ះកាត (Tap to Pay)
+                សូមរៀបចំម៉ាស៊ីន POS ឬប៉ះកាត (Tap to Pay) · {formatKHR(netPayableAmount)}
               </div>
             )}
 
@@ -1518,7 +1733,7 @@ export default function POSView({
               <button
                 type="button"
                 onClick={handleConfirmCheckout}
-                disabled={paymentMethod === 'cash' && cashReceived < totalAmount}
+                disabled={paymentMethod === 'cash' && totalCashTenderedKhr < netPayableAmount}
                 className="flex-1 flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 text-neutral-950 text-xs font-bold transition-colors shadow-md shadow-amber-500/20"
               >
                 <Check className="w-3.5 h-3.5" />

@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   getSupabaseServerClient,
+  isMissingColumnError,
+  isMissingTableError,
+  mapDbExpenseToDomain,
   mapDbFoodToDomain,
   mapDbReceiptToDomain,
+  type DbExpenseRow,
   type DbFoodRow,
   type DbReceiptRow,
 } from '@/lib/supabase-server';
@@ -56,7 +60,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [tablesRes, foodsRes, ordersRes, receiptsRes] = await Promise.all([
+    const [tablesRes, foodsRes, ordersRes, receiptsResInitial, expensesRes] = await Promise.all([
       supabase
         .from('pos_tables')
         .select('name, sort_order')
@@ -74,14 +78,35 @@ export async function GET(req: NextRequest) {
       supabase
         .from('pos_receipts')
         .select(
-          'id, invoice_no, timestamp, table_no, items, total_amount, total_cost, total_profit, cash_received, change_amount, payment_method, notes'
+          'id, invoice_no, timestamp, table_no, items, subtotal_amount, discount_type, discount_value, discount_amount, total_amount, total_cost, total_profit, cash_received, cash_received_usd, cash_received_khr, change_amount, payment_method, notes'
         )
         .eq('branch_id', branchId)
         .order('timestamp', { ascending: false })
         .limit(500),
+      supabase
+        .from('pos_expenses')
+        .select('id, title, category, amount, expense_date, notes, created_at')
+        .eq('branch_id', branchId)
+        .order('created_at', { ascending: false })
+        .limit(500),
     ]);
 
-    const errors = [tablesRes.error, foodsRes.error, ordersRes.error, receiptsRes.error].filter(
+    let receiptsRows: DbReceiptRow[] = (receiptsResInitial.data as unknown as DbReceiptRow[] | null) || [];
+    let receiptsError = receiptsResInitial.error;
+    if (receiptsError && isMissingColumnError(receiptsError)) {
+      const legacyRes = await supabase
+        .from('pos_receipts')
+        .select(
+          'id, invoice_no, timestamp, table_no, items, total_amount, total_cost, total_profit, cash_received, change_amount, payment_method, notes'
+        )
+        .eq('branch_id', branchId)
+        .order('timestamp', { ascending: false })
+        .limit(500);
+      receiptsError = legacyRes.error;
+      receiptsRows = (legacyRes.data as unknown as DbReceiptRow[] | null) || [];
+    }
+
+    const errors = [tablesRes.error, foodsRes.error, ordersRes.error, receiptsError].filter(
       Boolean
     ) as Array<{ code?: string; message?: string }>;
 
@@ -129,9 +154,11 @@ export async function GET(req: NextRequest) {
 
     const tablesList = (tablesRes.data || []).map((r) => r.name);
     const foodItems = ((foodsRes.data as DbFoodRow[] | null) || []).map(mapDbFoodToDomain);
-    const salesReceipts = ((receiptsRes.data as DbReceiptRow[] | null) || []).map(
-      mapDbReceiptToDomain
-    );
+    const salesReceipts = receiptsRows.map(mapDbReceiptToDomain);
+    const expenses =
+      !expensesRes.error || isMissingTableError(expensesRes.error)
+        ? ((expensesRes.data as DbExpenseRow[] | null) || []).map(mapDbExpenseToDomain)
+        : [];
     const ordersByTable: Record<string, OrderItem[]> = {};
 
     (ordersRes.data || []).forEach((row) => {
@@ -149,6 +176,7 @@ export async function GET(req: NextRequest) {
         foodItems,
         ordersByTable,
         salesReceipts,
+        expenses,
         syncedAt: Date.now(),
       },
       {

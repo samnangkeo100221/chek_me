@@ -120,6 +120,27 @@ export default function ReceiptModal({ receipt, isOpen, onClose }: ReceiptModalP
               </span>
             </div>
 
+            {(receipt.discountAmount || 0) > 0 && (
+              <>
+                <div className="flex justify-between text-neutral-600">
+                  <span>សរុបមុនបញ្ចុះតម្លៃ:</span>
+                  <span className="tabular-nums">
+                    {formatKHR(receipt.subtotalAmount ?? receipt.totalAmount + (receipt.discountAmount || 0))}
+                  </span>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-semibold">
+                  <span>
+                    បញ្ចុះតម្លៃ
+                    {receipt.discountType === 'percent' && receipt.discountValue
+                      ? ` (${receipt.discountValue}%)`
+                      : ''}
+                    :
+                  </span>
+                  <span className="tabular-nums">-{formatKHR(receipt.discountAmount || 0)}</span>
+                </div>
+              </>
+            )}
+
             <div className="flex justify-between text-sm font-bold border-t border-neutral-300 pt-1.5 text-neutral-950">
               <span>សរុបបុង (KHR):</span>
               <span className="tabular-nums text-base">{formatKHR(receipt.totalAmount)}</span>
@@ -131,12 +152,28 @@ export default function ReceiptModal({ receipt, isOpen, onClose }: ReceiptModalP
 
             <div className="flex justify-between text-neutral-600 pt-1 border-t border-neutral-200">
               <span>ប្រាក់បានទទួល:</span>
-              <span className="tabular-nums font-semibold">{formatKHR(receipt.cashReceived || receipt.totalAmount)}</span>
+              <span className="tabular-nums font-semibold text-right">
+                {formatKHR(receipt.cashReceived || receipt.totalAmount)}
+                {(receipt.cashReceivedUsd || 0) > 0 && (
+                  <span className="block text-[9px] text-neutral-500 font-normal">
+                    (${receipt.cashReceivedUsd?.toFixed(2)}
+                    {(receipt.cashReceivedKhr || 0) > 0
+                      ? ` + ${formatKHR(receipt.cashReceivedKhr || 0)}`
+                      : ''}
+                    )
+                  </span>
+                )}
+              </span>
             </div>
             <div className="flex justify-between text-neutral-600">
               <span>ប្រាក់អាប់ជូន:</span>
-              <span className="tabular-nums font-semibold text-emerald-700">
+              <span className="tabular-nums font-semibold text-emerald-700 text-right">
                 {formatKHR(receipt.changeAmount || 0)}
+                {(receipt.changeAmount || 0) > 0 && (
+                  <span className="text-[9px] text-neutral-500 font-normal ml-1">
+                    ({formatUSD(receipt.changeAmount || 0)})
+                  </span>
+                )}
               </span>
             </div>
           </div>

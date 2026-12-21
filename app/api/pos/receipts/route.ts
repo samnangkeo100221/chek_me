@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getSupabaseServerClient, mapDomainReceiptToDb } from '@/lib/supabase-server';
+import {
+  getSupabaseServerClient,
+  isMissingColumnError,
+  mapDomainReceiptToDb,
+  mapDomainReceiptToDbLegacy,
+} from '@/lib/supabase-server';
 import { requireRequestAuth, resolveAuthorizedBranch } from '@/lib/auth-server';
 import { sanitizeReceipt } from '@/lib/pos-validation';
 
@@ -25,9 +30,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid receipt payload.' }, { status: 400 });
     }
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('pos_receipts')
       .upsert(mapDomainReceiptToDb(receipt, branchId), { onConflict: 'branch_id,id' });
+
+    if (error && isMissingColumnError(error)) {
+      const retry = await supabase
+        .from('pos_receipts')
+        .upsert(mapDomainReceiptToDbLegacy(receipt, branchId), { onConflict: 'branch_id,id' });
+      error = retry.error;
+    }
 
     if (error) {
       console.error('Supabase POST /receipts error:', error.message);
